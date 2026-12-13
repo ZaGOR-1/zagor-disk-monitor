@@ -1,0 +1,15 @@
+[Unit]
+Description=ZAGOR Disk I/O Logger
+After=local-fs.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/sbin/disk-io-logger --interval 10 --retention 14
+Restart=on-failure
+RestartSec=5
+LogsDirectory=disk-io
+UMask=0027
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

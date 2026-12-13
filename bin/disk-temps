@@ -1,0 +1,72 @@
+#!/usr/bin/env python3
+"""Display SMART temperatures for SATA, SAS and NVMe disks."""
+import argparse
+import glob
+import json
+import re
+import subprocess
+import sys
+from datetime import datetime
+from pathlib import Path
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('devices', nargs='*', help='Optional devices: sda nvme0n1')
+    parser.add_argument('--no-color', action='store_true')
+    args = parser.parse_args()
+    selected = {Path(d).name for d in args.devices}
+    disks = sorted(d for d in glob.glob('/dev/sd*') + glob.glob('/dev/nvme*')
+                   if re.fullmatch(r'/dev/(sd[a-z]+|nvme\d+n\d+)', d)
+                   and (not selected or Path(d).name in selected))
+    color = lambda n: '' if args.no_color else f'\033[{n}m'
+    reset = color(0)
+    results, unavailable = [], []
+    for disk in disks:
+        try:
+            if int(Path(f'/sys/block/{Path(disk).name}/size').read_text()) == 0:
+                continue
+        except (OSError, ValueError):
+            continue
+        try:
+            proc = subprocess.run(['smartctl', '-a', '-j', disk],
+                                  capture_output=True, text=True, timeout=15)
+            data = json.loads(proc.stdout)
+            temp = data.get('temperature', {}).get('current')
+            if temp is None:
+                temp = data.get('nvme_smart_health_information_log', {}).get('temperature')
+            if not isinstance(temp, (int, float)):
+                unavailable.append(disk)
+                continue
+            model = data.get('model_name') or data.get('product') or disk
+            results.append((disk, model, temp))
+        except FileNotFoundError:
+            print('smartctl not found. Install smartmontools.', file=sys.stderr)
+            return 1
+        except (OSError, ValueError, TypeError, subprocess.TimeoutExpired):
+            unavailable.append(disk)
+    print(f'{color(96)}{color(1)} ZAGOR | DISK TEMPERATURE MONITOR {reset}')
+    print(datetime.now().strftime(' %d.%m.%Y  %H:%M:%S'))
+    print('=' * 80)
+    if results:
+        temps = [r[2] for r in results]
+        print(f' Disks: {len(temps)} | Average: {sum(temps)/len(temps):.1f} C | Max: {max(temps)} C')
+    print('=' * 80)
+    print(f'{"DEVICE":<14} {"MODEL":<27} {"TEMP":>5}  STATUS')
+    print('-' * 80)
+    for disk, model, temp in results:
+        code, status = (92, 'OK') if temp < 45 else (93, 'WARM') if temp < 55 else (91, 'HOT')
+        filled = max(0, min(15, round(temp / 70 * 15)))
+        bar = '#' * filled + '-' * (15 - filled)
+        print(f'{disk:<14} {model[:27]:<27} {color(code)}{temp:>3} C  [{bar}] {status}{reset}')
+    print('=' * 80)
+    if unavailable:
+        print('Temperature unavailable: ' + ', '.join(unavailable))
+    if not results:
+        print('No readable SMART temperatures. Check permissions and device support.')
+        return 1
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

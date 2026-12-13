@@ -1,0 +1,91 @@
+#!/usr/bin/env python3
+import re
+import sys
+import time
+from pathlib import Path
+from datetime import datetime
+
+RESET = '\033[0m'
+GREEN = '\033[92m'
+YELLOW = '\033[93m'
+RED = '\033[91m'
+CYAN = '\033[96m'
+PURPLE = '\033[95m'
+DIM = '\033[90m'
+
+selected = {Path(arg).name for arg in sys.argv[1:]}
+
+
+def snapshot():
+    disks = {}
+    for line in Path('/proc/diskstats').read_text().splitlines():
+        p = line.split()
+        name = p[2]
+        if not re.fullmatch(r'sd[a-z]+|nvme\d+n\d+', name):
+            continue
+        if selected and name not in selected:
+            continue
+        try:
+            if int(Path(f'/sys/block/{name}/size').read_text()) == 0:
+                continue
+            disks[name] = list(map(int, p[3:14]))
+        except (OSError, ValueError):
+            continue
+    return time.monotonic(), disks
+
+
+def model(name):
+    try:
+        return Path(f'/sys/block/{name}/device/model').read_text().strip() or name
+    except OSError:
+        return name
+
+
+def draw(previous, current, elapsed):
+    print('\033[H\033[J', end='')
+    print(f'{CYAN}ZAGOR | DISK I/O MONITOR{RESET}')
+    print(f'{datetime.now():%d.%m.%Y %H:%M:%S} | Refresh: 2s | Ctrl+C to exit')
+    print('-' * 104)
+    print(f'{"DISK":<9} {"MODEL":<23} {"READ":>8} {"WRITE":>8} {"R-ms":>7} {"W-ms":>7} {"IOPS":>7} {"QUEUE":>6}  {"UTIL":>5}  LOAD')
+    print('-' * 104)
+    total_r = total_w = 0.0
+    shown = 0
+    for name, values in current.items():
+        if name not in previous:
+            continue
+        d = [b - a for a, b in zip(previous[name], values)]
+        if any(d[i] < 0 for i in (0, 2, 3, 4, 6, 7, 9, 10)):
+            continue
+        read = d[2] * 512 / 1048576 / elapsed
+        write = d[6] * 512 / 1048576 / elapsed
+        r_ms = f'{d[3] / d[0]:.1f}' if d[0] else '-'
+        w_ms = f'{d[7] / d[4]:.1f}' if d[4] else '-'
+        iops = (d[0] + d[4]) / elapsed
+        queue = d[10] / (elapsed * 1000)
+        util = d[9] / (elapsed * 10)
+        color = GREEN if util < 60 else YELLOW if util < 90 else RED
+        n = max(0, min(10, round(util / 10)))
+        bar = '#' * n + '-' * (10 - n)
+        print(f'{name:<9} {model(name)[:23]:<23} '
+              f'{CYAN}{read:8.2f}{RESET} {PURPLE}{write:8.2f}{RESET} '
+              f'{r_ms:>7} {w_ms:>7} {iops:7.0f} {queue:6.2f}  '
+              f'{color}{util:5.1f}% [{bar}]{RESET}')
+        total_r += read
+        total_w += write
+        shown += 1
+    print('-' * 104)
+    print(f'Disks: {shown} | Total read: {total_r:.2f} MiB/s | Total write: {total_w:.2f} MiB/s')
+    print(f'{DIM}READ/WRITE: MiB/s | R-ms/W-ms: latency | UTIL: busy time{RESET}', flush=True)
+    if not shown:
+        print('No matching physical disks with valid samples.', flush=True)
+
+
+try:
+    t0, old = snapshot()
+    while True:
+        time.sleep(2)
+        t1, new = snapshot()
+        draw(old, new, t1 - t0)
+        t0, old = t1, new
+except KeyboardInterrupt:
+    print('\nMonitor stopped.')
