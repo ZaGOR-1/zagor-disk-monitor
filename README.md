@@ -1,8 +1,18 @@
 # ZAGOR Disk Monitor
 
-[Українська](README.uk.md)
+[![CI](https://github.com/ZaGOR-1/zagor-disk-monitor/actions/workflows/ci.yml/badge.svg)](https://github.com/ZaGOR-1/zagor-disk-monitor/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![Platform: Linux](https://img.shields.io/badge/platform-Linux%20%7C%20Proxmox-orange.svg)](https://www.proxmox.com/en/products/proxmox-virtual-environment/overview)
+
+[Українська](README.uk.md) · [Releases](https://github.com/ZaGOR-1/zagor-disk-monitor/releases) · [Changelog](CHANGELOG.md)
 
 A lightweight set of Linux disk monitoring utilities for bare-metal servers, including Proxmox VE. Originally built for a Lenovo ThinkStation D30 with SATA SSDs, SATA HDDs and a SAS HDD. No third-party Python packages required.
+
+## Preview
+
+![ZAGOR Disk Monitor showing SMART temperatures of five disks on the author's Proxmox host](docs/images/disk-temps.png)
+
+Real output from a Lenovo ThinkStation D30 running Proxmox VE.
 
 ## Components
 
@@ -18,7 +28,10 @@ A lightweight set of Linux disk monitoring utilities for bare-metal servers, inc
 Run on the Linux host, not inside a VM or container. Root privileges are needed for SMART queries and system installation.
 
 ```sh
-apt install python3 smartmontools
+sudo apt update
+sudo apt install git python3 smartmontools
+git clone https://github.com/ZaGOR-1/zagor-disk-monitor.git
+cd zagor-disk-monitor
 sudo ./install.sh --enable-logger
 ```
 
@@ -81,4 +94,21 @@ systemctl daemon-reload
 rm -f /usr/local/sbin/disk-temps /usr/local/sbin/disk-io /usr/local/sbin/disk-io-logger
 ```
 
-Existing logs remain in `/var/log/disk-io/`. No license has been selected yet; choose one before accepting external contributions or granting reuse rights.
+Existing logs remain in `/var/log/disk-io/`.
+
+## Development and tests
+
+From the repository root, run:
+
+```sh
+python3 -m unittest discover -s tests -v
+python3 -m py_compile bin/disk-temps bin/disk-io bin/disk-io-logger
+sh -n install.sh
+```
+
+CI runs these checks on Ubuntu 22.04 and 24.04 for pushes to `main` and pull requests. The unit tests cover logger calculations, idle filtering and counter resets; they do not validate real SMART hardware.
+
+## License
+
+Released under the [MIT License](LICENSE).
+

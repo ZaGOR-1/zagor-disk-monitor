@@ -1,8 +1,18 @@
 # ZAGOR Disk Monitor
 
-[English](README.md)
+[![CI](https://github.com/ZaGOR-1/zagor-disk-monitor/actions/workflows/ci.yml/badge.svg)](https://github.com/ZaGOR-1/zagor-disk-monitor/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![Platform: Linux](https://img.shields.io/badge/platform-Linux%20%7C%20Proxmox-orange.svg)](https://www.proxmox.com/en/products/proxmox-virtual-environment/overview)
+
+[English](README.md) · [Релізи](https://github.com/ZaGOR-1/zagor-disk-monitor/releases) · [Історія змін](CHANGELOG.md)
 
 Набір легких утиліт для моніторингу дисків Linux, зокрема хоста Proxmox VE. Початкове призначення — Lenovo ThinkStation D30 із SATA SSD, SATA HDD та SAS HDD. Сторонні бібліотеки Python не потрібні.
+
+## Як це виглядає
+
+![ZAGOR Disk Monitor — температури SMART п’яти дисків на Proxmox-хості автора](docs/images/disk-temps.png)
+
+Реальний вивід утиліти на Lenovo ThinkStation D30 із Proxmox VE.
 
 ## Компоненти
 
@@ -18,7 +28,10 @@
 Виконуй на самому хості, а не у VM чи LXC. Для SMART та встановлення потрібні права root.
 
 ```bash
-apt install python3 smartmontools
+sudo apt update
+sudo apt install git python3 smartmontools
+git clone https://github.com/ZaGOR-1/zagor-disk-monitor.git
+cd zagor-disk-monitor
 sudo ./install.sh --enable-logger
 ```
 
@@ -83,4 +96,21 @@ systemctl daemon-reload
 rm -f /usr/local/sbin/disk-temps /usr/local/sbin/disk-io /usr/local/sbin/disk-io-logger
 ```
 
-Логи залишаються в `/var/log/disk-io/`. Ліцензію поки не обрано; її варто визначити перед наданням прав повторного використання коду.
+Логи залишаються в `/var/log/disk-io/`.
+
+## Розробка й тести
+
+Виконуй з кореня репозиторію:
+
+```sh
+python3 -m unittest discover -s tests -v
+python3 -m py_compile bin/disk-temps bin/disk-io bin/disk-io-logger
+sh -n install.sh
+```
+
+CI виконує ці перевірки на Ubuntu 22.04 та 24.04 при оновленні `main` і відкритті або оновленні pull request. Модульні тести перевіряють розрахунки логера, фільтрування простою та скидання лічильників, а не реальне SMART-обладнання.
+
+## Ліцензія
+
+Проєкт поширюється за [ліцензією MIT](LICENSE).
+
