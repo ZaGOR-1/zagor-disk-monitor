@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, 'feature/**']
   pull_request:
     branches: [main]
   workflow_dispatch:
@@ -27,6 +27,22 @@ jobs:
       - name: Run unit tests
         run: python3 -m unittest discover -s tests -v
       - name: Check Python syntax
-        run: python3 -m py_compile bin/disk-temps bin/disk-io bin/disk-io-logger tests/test_logger.py
+        run: python3 -m py_compile bin/disk-temps bin/disk-io bin/disk-io-logger bin/zagor-monitor bin/zagor/*.py tests/*.py
       - name: Check installer syntax
         run: sh -n install.sh
+      - name: Stage installer twice without systemd
+        run: |
+          export DESTDIR=$(mktemp -d)
+          mkdir -p "$DESTDIR/etc/zagor-monitor" "$DESTDIR/var/log/disk-io"
+          echo keep > "$DESTDIR/etc/zagor-monitor/config.ini"
+          echo keep > "$DESTDIR/var/log/disk-io/2026-01-01.csv"
+          ./install.sh
+          ./install.sh
+          grep -qx keep "$DESTDIR/etc/zagor-monitor/config.ini"
+          grep -qx keep "$DESTDIR/var/log/disk-io/2026-01-01.csv"
+          for cmd in disk-temps disk-io disk-io-logger zagor-monitor; do
+            test -x "$DESTDIR/usr/local/sbin/$cmd"
+          done
+          cmp systemd/disk-io-logger.service "$DESTDIR/etc/systemd/system/disk-io-logger.service"
+          "$DESTDIR/usr/local/sbin/zagor-monitor" --version
+          "$DESTDIR/usr/local/sbin/disk-io-logger" --help

@@ -18,10 +18,17 @@ Real output from a Lenovo ThinkStation D30 running Proxmox VE.
 
 | Utility | Purpose | Default interval |
 |---|---|---|
+| `zagor-monitor` | Interactive overview, SMART, I/O, history and JSON | 2 s I/O, 45 s SMART |
 | `disk-temps` | SMART temperatures and color-coded status | One shot |
 | `disk-io` | Live read/write throughput, latency, IOPS, queue and utilization | 2 s |
 | `disk-io-logger` | Daily CSV history from kernel counters | 10 s |
 | `disk-io-logger.service` | Background collection with systemd | On boot when enabled |
+
+## Unified monitor v1.1.0
+
+Requires Python 3.10+. After installation run `sudo zagor-monitor`. Without root, kernel metrics remain available when SMART access is denied. Use Tab to switch views, arrows to select a disk, Enter for details, ? for help and q to quit. Use `zagor-monitor --json` for a snapshot.
+
+[Controls, configuration, JSON fields, architecture and troubleshooting](docs/monitor.md) · [Example INI](config.ini.example)
 
 ## Installation (Debian / Proxmox VE)
 
@@ -35,7 +42,7 @@ cd zagor-disk-monitor
 sudo ./install.sh --enable-logger
 ```
 
-On Proxmox's root shell omit `sudo`. The installer replaces existing copies of these three commands and the unit file. Back up any local modifications first. Existing CSV files are not removed by the installer; the logger's normal retention policy still applies. To install without starting or restarting the logger, run `sudo ./install.sh` without the flag. If the logger is already running, it will continue running until explicitly restarted.
+On Proxmox's root shell omit `sudo`. The installer replaces existing copies of all four commands, the shared Python modules and the unit file. Back up any local modifications first. Existing CSV files are not removed by the installer; the logger's normal retention policy still applies. To install without starting or restarting the logger, run `sudo ./install.sh` without the flag. If the logger is already running, it will continue running until explicitly restarted.
 
 ## Usage
 
@@ -83,7 +90,7 @@ Then run `systemctl restart disk-io-logger`. Remove `--active-only` to retain id
 | `util_pct` | Kernel I/O busy time as a percentage of elapsed time |
 | `read_bytes`, `write_bytes` | Exact byte deltas for the interval |
 
-Sum the byte deltas to get observed traffic; weight throughput and utilization by `sample_s` for averages. Latency averages should be weighted by the respective I/O counts. Do not treat a gap in logs as zero activity. Intervals crossing midnight are assigned to their ending date. Device names can change across boots, so confirm identity before comparing histories. The scripts select common block-device names, not hardware identity; virtual devices may also appear. `/proc/diskstats` includes kernel-level I/O, not application-level or guaranteed physical media throughput. Utilization near 100% is not a universal saturation test for parallel devices, and high latency alone does not prove drive failure. No SMART health diagnosis is performed.
+Sum the byte deltas to get observed traffic; weight throughput and utilization by `sample_s` for averages. Latency averages should be weighted by the respective I/O counts. Do not treat a gap in logs as zero activity. Intervals crossing midnight are assigned to their ending date. Device names can change across boots, so confirm identity before comparing histories. The scripts select common block-device names, not hardware identity; virtual devices may also appear. `/proc/diskstats` includes kernel-level I/O, not application-level or guaranteed physical media throughput. Utilization near 100% is not a universal saturation test for parallel devices, and high latency alone does not prove drive failure.
 
 ## Stop / remove
 
@@ -91,7 +98,8 @@ Sum the byte deltas to get observed traffic; weight throughput and utilization b
 systemctl disable --now disk-io-logger.service
 rm -f /etc/systemd/system/disk-io-logger.service
 systemctl daemon-reload
-rm -f /usr/local/sbin/disk-temps /usr/local/sbin/disk-io /usr/local/sbin/disk-io-logger
+rm -f /usr/local/sbin/disk-temps /usr/local/sbin/disk-io /usr/local/sbin/disk-io-logger /usr/local/sbin/zagor-monitor
+rm -rf /usr/local/sbin/zagor
 ```
 
 Existing logs remain in `/var/log/disk-io/`.
@@ -102,11 +110,12 @@ From the repository root, run:
 
 ```sh
 python3 -m unittest discover -s tests -v
-python3 -m py_compile bin/disk-temps bin/disk-io bin/disk-io-logger
+python3 -m py_compile bin/disk-temps bin/disk-io bin/disk-io-logger bin/zagor-monitor bin/zagor/*.py tests/*.py
 sh -n install.sh
+DESTDIR="$(mktemp -d)" sh install.sh
 ```
 
-CI runs these checks on Ubuntu 22.04 and 24.04 for pushes to `main` and pull requests. The unit tests cover logger calculations, idle filtering and counter resets; they do not validate real SMART hardware.
+CI checks Ubuntu 22.04 and 24.04 for main, feature branches and pull requests to main. Tests use synthetic data, a Linux pseudo-terminal and a staged installation. They require no physical disks or root privileges.
 
 ## License
 

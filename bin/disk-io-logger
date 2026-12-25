@@ -1,25 +1,22 @@
 #!/usr/bin/env python3
 import argparse
 import csv
-import re
+import sys
 import time
 from datetime import datetime, timedelta
 from pathlib import Path
 
-FIELDS = ('timestamp','sample_s','device','model','read_mib_s','write_mib_s',
-          'read_iops','write_iops','read_await_ms','write_await_ms','queue','util_pct','read_bytes','write_bytes')
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from zagor.metrics import FIELDS, counters, delta
+
 
 def snapshot():
     result = {}
-    for line in Path('/proc/diskstats').read_text().splitlines():
-        p = line.split()
-        if len(p) < 14 or not re.fullmatch(r'sd[a-z]+|nvme\d+n\d+|hd[a-z]+|vd[a-z]+', p[2]):
-            continue
-        name = p[2]
+    for name, sample in counters(Path('/proc/diskstats').read_text().splitlines()):
         try:
-            if int(Path(f'/sys/block/{name}/size').read_text()) == 0:
-                continue
-            result[name] = (tuple(p[:2]), list(map(int, p[3:14])))
+            if int(Path(f'/sys/block/{name}/size').read_text()) > 0:
+                result[name] = sample
         except (OSError, ValueError):
             continue
     return time.monotonic(), result
@@ -31,21 +28,14 @@ def model(name):
         return name
 
 def rows(old, new, elapsed, stamp, active_only):
-    for name, (identity, values) in sorted(new.items()):
-        if name not in old or old[name][0] != identity:
+    for name, sample in sorted(new.items()):
+        metrics = delta(old.get(name), sample, elapsed)
+        if metrics is None or (active_only and not any(metrics.values())):
             continue
-        d = [b-a for a,b in zip(old[name][1], values)]
-        if any(d[i] < 0 for i in (0,2,3,4,6,7,9,10)):
-            continue
-        if active_only and not any(d[i] for i in (0,2,4,6,9,10)):
-            continue
-        rb, wb = d[2]*512, d[6]*512
+        values = [metrics[key] for key in FIELDS[4:]]
         yield (stamp, round(elapsed,3), name, model(name),
-               round(rb/1048576/elapsed,3), round(wb/1048576/elapsed,3),
-               round(d[0]/elapsed,2), round(d[4]/elapsed,2),
-               round(d[3]/d[0],2) if d[0] else '',
-               round(d[7]/d[4],2) if d[4] else '',
-               round(d[10]/(elapsed*1000),3), round(d[9]/(elapsed*10),2), rb, wb)
+               *(round(v, digits) if v is not None else ''
+                 for v, digits in zip(values, (3,3,2,2,2,2,3,2,0,0))))
 
 def main():
     p = argparse.ArgumentParser()
