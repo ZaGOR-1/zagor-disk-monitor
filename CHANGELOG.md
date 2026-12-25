@@ -2,7 +2,7 @@
 
 Notable changes to ZAGOR Disk Monitor are documented here.
 
-## 1.1.1 — Unreleased
+## [1.1.1] - 2026-12-26
 
 - Skip invalid UTF-8 history lines individually and keep new logger samples on one physical line when model names contain control characters.
 - Preserve critical SMART evidence with malformed optional fields and harden legacy terminal output.
@@ -40,5 +40,6 @@ First versioned release of the existing Linux and Proxmox disk monitoring toolki
 
 The existing monitoring utilities and installer are unchanged.
 
+[1.1.1]: https://github.com/ZaGOR-1/zagor-disk-monitor/releases/tag/v1.1.1
 [1.1.0]: https://github.com/ZaGOR-1/zagor-disk-monitor/releases/tag/v1.1.0
 [1.0.0]: https://github.com/ZaGOR-1/zagor-disk-monitor/releases/tag/v1.0.0
