@@ -57,3 +57,5 @@ SCSI/SAS `start_stop_cycles` counts spindle start/stop cycles independently of `
 ## v1.1.1 compatibility
 
 Install the utilities together with `install.sh`. The sibling `zagor/` directory is required by `disk-io`, `disk-io-logger` and `zagor-monitor`. The first sample after a detected replacement establishes a new baseline. Use a trusted log directory. Daily CSVs must be regular files. The logger refuses to append through symbolic links or pipes. History skips these files, incomplete records and lines over 131072 characters including the line ending.
+
+The logger replaces nonprinting model characters with spaces and preserves CSV quoting. History skips individual lines with invalid UTF-8. It does not reassemble older multiline records or rewrite files.

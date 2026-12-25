@@ -4,6 +4,7 @@ Notable changes to ZAGOR Disk Monitor are documented here.
 
 ## 1.1.1 — Unreleased
 
+- Skip invalid UTF-8 history lines individually and keep new logger samples on one physical line when model names contain control characters.
 - Preserve critical SMART evidence with malformed optional fields and harden legacy terminal output.
 - Share kernel sampling and replacement detection with disk-io and the logger. Install all commands with their sibling Python modules.
 - Require regular daily CSV files, bound history record size and display slow history results before refreshing.

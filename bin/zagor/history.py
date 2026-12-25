@@ -1,5 +1,6 @@
 import csv
 import os
+import re
 import stat
 from datetime import datetime
 from pathlib import Path
@@ -14,6 +15,7 @@ PERIODS = ("Today", "24 hours", "7 days", "Retained")
 # a normal record but bound allocations before handing data to csv.reader.
 DEVICE_INDEX = FIELDS.index("device")
 MAX_LINE = 128 * 1024
+INVALID_UTF8 = re.compile(r"[\udc80-\udcff]")
 
 
 def _regular_file(path: str, flags: int) -> int:
@@ -38,7 +40,11 @@ def open_csv(path: Path, mode: str) -> TextIO:
     else:
         if not stat.S_ISREG(entry.st_mode):
             raise OSError(f"Expected a regular CSV file: {path}")
-    return open(path, mode, encoding="utf8", newline="", opener=_regular_file)
+    # Preserve undecodable bytes until the bounded reader can isolate their line.
+    errors = "surrogateescape" if mode == "r" else "strict"
+    return open(
+        path, mode, encoding="utf8", errors=errors, newline="", opener=_regular_file
+    )
 
 
 def records(stream, stop):
@@ -94,7 +100,9 @@ def summarize(directory, name, period, now, stop):
                     if stop.is_set():
                         return {"error": "History collection cancelled"}
                     try:
-                        if not line.endswith("\n"):
+                        if not line.endswith("\n") or (
+                            not line.isascii() and INVALID_UTF8.search(line)
+                        ):
                             raise ValueError
                         fields = next(csv.reader([line], strict=True))
                         if len(fields) != len(FIELDS):

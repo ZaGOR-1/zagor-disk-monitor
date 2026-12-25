@@ -41,7 +41,8 @@ def rows(old, new, elapsed, stamp, active_only):
             stamp,
             round(elapsed, 3),
             name,
-            model(name),
+            # Keep one physical line per sample. csv.writer handles quotes and commas.
+            "".join(c if c.isprintable() else " " for c in model(name)),
             *(
                 round(v, digits) if v is not None else ""
                 for v, digits in zip(

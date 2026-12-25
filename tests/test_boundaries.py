@@ -30,6 +30,50 @@ class BoundaryTests(unittest.TestCase):
         self.root = Path(temp.name)
         self.log = self.root / "2025-01-01.csv"
 
+    def test_history_skips_only_the_invalid_utf8_record(self):
+        now = datetime(2025, 1, 1, 12).astimezone()
+        header = (",".join(metrics.FIELDS) + "\r\n").encode()
+        prefix = f"{now.isoformat()},2,sda,".encode()
+        suffix = b",1,0,1,0,2,,0,1,2097152,0\r\n"
+        valid = prefix + "Disk \ufffd".encode() + suffix
+        for bad in (b"\xff\n", prefix + b"bad\xffmodel" + suffix):
+            with self.subTest(bad=bad):
+                original = header + valid + bad + valid
+                self.log.write_bytes(original)
+                result = history.summarize(self.root, "sda", 3, now, Event())
+                self.assertEqual((result["samples"], result["skipped"]), (2, 1))
+                self.assertEqual(result["read_bytes"], 4194304)
+                self.assertEqual(self.log.read_bytes(), original)
+
+    def test_legacy_multiline_model_does_not_consume_next_sample(self):
+        now = datetime(2025, 1, 1, 12).astimezone()
+        with history.open_csv(self.log, "a") as out:
+            writer = csv.writer(out)
+            writer.writerow(metrics.FIELDS)
+            for model in ("legacy\nmodel", "valid"):
+                writer.writerow(
+                    [
+                        now.isoformat(),
+                        2,
+                        "sda",
+                        model,
+                        1,
+                        0,
+                        1,
+                        0,
+                        2,
+                        "",
+                        0,
+                        1,
+                        2097152,
+                        0,
+                    ]
+                )
+        original = self.log.read_bytes()
+        result = history.summarize(self.root, "sda", 3, now, Event())
+        self.assertEqual((result["samples"], result["skipped"]), (1, 2))
+        self.assertEqual(self.log.read_bytes(), original)
+
     def test_logger_append_and_history_roundtrip(self):
         now = datetime(2025, 1, 1, 12).astimezone()
         with history.open_csv(self.log, "a") as out:
