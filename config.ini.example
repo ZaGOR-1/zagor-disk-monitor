@@ -1,0 +1,13 @@
+[monitor]
+interval = 2
+smart_interval = 45
+discovery_interval = 15
+timeout = 10
+warning = 45
+critical = 55
+include =
+exclude =
+color = yes
+ascii = no
+history = /var/log/disk-io
+skip_sleeping = no

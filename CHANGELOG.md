@@ -2,6 +2,15 @@
 
 Notable changes to ZAGOR Disk Monitor are documented here.
 
+## 1.1.0 — Unreleased
+
+- Fixed History rendering for unavailable directories and cancelled reads.
+- Separated cached SMART freshness, reported health and advisory severity. Added SAS identification, cycle and defect counters and protocol-specific self-test handling.
+- Added zagor-monitor with six curses views, configurable sampling and JSON snapshots.
+- Added bounded SMART collection for ATA, SCSI/SAS and NVMe, independent temperature alerts and read-only CSV summaries.
+- Shared diskstats calculations with disk-io-logger while preserving its CSV fields, service and command options.
+- Extended the installer, Ubuntu checks, synthetic test suite and bilingual documentation.
+
 ## [1.0.0] - 2026-12-25
 
 First versioned release of the existing Linux and Proxmox disk monitoring toolkit.

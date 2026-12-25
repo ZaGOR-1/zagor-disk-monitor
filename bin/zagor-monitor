@@ -1,0 +1,42 @@
+#!/usr/bin/env python3
+import asyncio
+import json
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from zagor.config import options
+from zagor.state import Monitor, snapshot
+
+
+async def main(cfg, screen=None):
+    monitor = Monitor(cfg)
+    try:
+        if cfg.json:
+            print(json.dumps(await snapshot(monitor), allow_nan=False))
+        else:
+            import curses
+
+            from zagor.ui import run
+
+            await run(screen, monitor, curses)
+    finally:
+        await monitor.close()
+
+
+if __name__ == "__main__":
+    cfg = options()
+    try:
+        if cfg.json:
+            asyncio.run(main(cfg))
+        elif not sys.stdin.isatty() or not sys.stdout.isatty():
+            sys.exit("Interactive terminal required. Try --json.")
+        else:
+            import curses
+
+            try:
+                curses.wrapper(lambda screen: asyncio.run(main(cfg, screen)))
+            except curses.error as e:
+                sys.exit(f"Check terminal and TERM: {e}")
+    except KeyboardInterrupt:
+        pass

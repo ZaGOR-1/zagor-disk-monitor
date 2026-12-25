@@ -1,0 +1,84 @@
+{
+  "json_format_version": [
+    1,
+    0
+  ],
+  "smartctl": {
+    "version": [
+      7,
+      5
+    ],
+    "exit_status": 128
+  },
+  "device": {
+    "name": "/dev/sdc",
+    "info_name": "/dev/sdc",
+    "type": "scsi",
+    "protocol": "SCSI"
+  },
+  "scsi_vendor": "EXAMPLE",
+  "scsi_product": "SAS-HDD-12G",
+  "scsi_model_name": "EXAMPLE SAS-HDD-12G",
+  "scsi_revision": "A001",
+  "serial_number": "REDACTED",
+  "logical_unit_id": "0x5000000000000001",
+  "scsi_transport_protocol": {
+    "name": "SAS (SPL-4)",
+    "value": 6
+  },
+  "smart_status": {
+    "passed": true
+  },
+  "temperature": {
+    "current": 34,
+    "drive_trip": 65
+  },
+  "power_on_time": {
+    "hours": 21319,
+    "minutes": 45
+  },
+  "scsi_start_stop_cycle_counter": {
+    "year_of_manufacture": "2021",
+    "week_of_manufacture": "10",
+    "specified_cycle_count_over_device_lifetime": 50000,
+    "accumulated_start_stop_cycles": 82,
+    "accumulated_load_unload_cycles": 259
+  },
+  "scsi_grown_defect_list": 3,
+  "scsi_pending_defects": {
+    "count": 1,
+    "table": [
+      null,
+      {
+        "lba": 12345,
+        "accum_power_on_hours": 21000
+      }
+    ]
+  },
+  "scsi_error_counter_log": {
+    "read": {
+      "errors_corrected_by_eccfast": 543212,
+      "errors_corrected_by_eccdelayed": 0,
+      "errors_corrected_by_rereads_rewrites": 0,
+      "total_errors_corrected": 543212,
+      "correction_algorithm_invocations": 32,
+      "gigabytes_processed": "1200.501",
+      "total_uncorrected_errors": 0
+    }
+  },
+  "scsi_self_test_0": {
+    "code": {
+      "value": 2,
+      "string": "Background long"
+    },
+    "result": {
+      "value": 5,
+      "string": "Failed in first segment"
+    },
+    "power_on_time": {
+      "hours": 21000,
+      "aka": "accumulated_power_on_hours"
+    }
+  },
+  "model_name": "EXAMPLE SAS-HDD-12G"
+}
