@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main, 'feature/**']
+    branches: [main, 'feature/**', 'refactor/**']
   pull_request:
     branches: [main]
   workflow_dispatch:
@@ -46,3 +46,5 @@ jobs:
           cmp systemd/disk-io-logger.service "$DESTDIR/etc/systemd/system/disk-io-logger.service"
           "$DESTDIR/usr/local/sbin/zagor-monitor" --version
           "$DESTDIR/usr/local/sbin/disk-io-logger" --help
+          "$DESTDIR/usr/local/sbin/disk-temps" --help
+          python3 -c 'import runpy, sys; runpy.run_path(sys.argv[1])' "$DESTDIR/usr/local/sbin/disk-io"
