@@ -4,6 +4,11 @@ import math
 
 from .metrics import DEVICE
 
+# smartctl exit status is a bit mask. Bits 3 and 4 carry failure
+# evidence even when another command failed or the JSON is incomplete.
+HEALTH_FAILURE = 0x08 | 0x10
+OPEN_FAILURE = 0x01 | 0x02
+
 ATA = {
     "Reallocated_Sector_Ct": "reallocated_sectors",
     "Current_Pending_Sector": "pending_sectors",
@@ -59,7 +64,21 @@ def unavailable(reason, code=None):
 
 
 def num(v):
-    return v if type(v) in (int, float) and math.isfinite(v) else None
+    if type(v) is int and v.bit_length() <= 128:
+        return v
+    if type(v) is float and math.isfinite(v) and abs(v) < 2**128:
+        return v
+    return None
+
+
+def section(value) -> dict:
+    """Optional smartctl groups may be absent, null or the wrong JSON type."""
+    return value if isinstance(value, dict) else {}
+
+
+def table(group) -> list:
+    rows = section(group).get("table")
+    return rows if isinstance(rows, list) else []
 
 
 def self_test_advisory(protocol, value, text, passed):
@@ -123,7 +142,7 @@ def assess(s, test_warning):
     ):
         if code & bit:
             reasons.append(label)
-    if s["passed"] is False or code & 24 or s["critical_warning"]:
+    if s["passed"] is False or code & HEALTH_FAILURE or s["critical_warning"]:
         return "CRITICAL"
     if reasons:
         return "WARNING"
@@ -132,21 +151,60 @@ def assess(s, test_warning):
     return "PASSED"
 
 
+def ata_fields(d, s):
+    for entry in table(d.get("ata_smart_attributes")):
+        attr = section(entry)
+        name = attr.get("name")
+        key = ATA.get(name) if isinstance(name, str) else None
+        if key:
+            value = (
+                attr.get("value")
+                if key in ("media_wearout_indicator", "lifetime_remaining_pct")
+                else section(attr.get("raw")).get("value")
+            )
+            s[key] = num(value)
+    log = section(d.get("ata_smart_self_test_log"))
+    tests = table(log.get("extended")) or table(log.get("standard"))
+    latest = (
+        section(tests[0])
+        if tests
+        else section(section(d.get("ata_smart_data")).get("self_test"))
+    )
+    return latest.get("status")
+
+
+def scsi_fields(d, s):
+    pending = d.get("scsi_pending_defects")
+    s["pending_defects"] = num(
+        pending.get("count") if isinstance(pending, dict) else pending
+    )
+    cycles = section(d.get("scsi_start_stop_cycle_counter"))
+    s["start_stop_cycles"] = num(cycles.get("accumulated_start_stop_cycles"))
+    s["grown_defects"] = num(d.get("scsi_grown_defect_list"))
+    errors = section(d.get("scsi_error_counter_log"))
+    for direction in ("read", "write", "verify"):
+        row = section(errors.get(direction))
+        for key in ("total_errors_corrected", "total_uncorrected_errors"):
+            s[direction + "_" + key] = num(row.get(key))
+    latest = section(d.get("scsi_self_test_0")) or section(d.get("scsi_self_test_1"))
+    return latest.get("result")
+
+
 def parse(d, code):
-    if code < 0 or (code & 3 and not code & 24):
+    if code < 0 or (code & OPEN_FAILURE and not code & HEALTH_FAILURE):
         return unavailable(
             f"smartctl {code}: check access, standby or device support", code
         )
-    nv = d.get("nvme_smart_health_information_log", {})
-    passed = d.get("smart_status", {}).get("passed")
-    temp = num(d.get("temperature", {}).get("current"))
-    protocol = d.get("device", {}).get("protocol")
+    nv = section(d.get("nvme_smart_health_information_log"))
+    passed = section(d.get("smart_status")).get("passed")
+    temp = num(section(d.get("temperature")).get("current"))
+    protocol = section(d.get("device")).get("protocol")
     if protocol is not None and not isinstance(protocol, str):
-        raise ValueError
+        protocol = None
     if (
-        d.get("smart_support", {}).get("available") is False
+        section(d.get("smart_support")).get("available") is False
         and passed is None
-        and not code & 24
+        and not code & HEALTH_FAILURE
     ):
         return unavailable("SMART unsupported", code)
     s = dict(
@@ -158,7 +216,7 @@ def parse(d, code):
         passed=passed if type(passed) is bool else None,
         exit_code=code,
         power_on_hours=num(
-            d.get("power_on_time", {}).get("hours", nv.get("power_on_hours"))
+            section(d.get("power_on_time")).get("hours", nv.get("power_on_hours"))
         ),
         power_cycles=num(d.get("power_cycle_count", nv.get("power_cycles"))),
         self_test=None,
@@ -170,48 +228,19 @@ def parse(d, code):
         test_protocol = "NVMe"
         for k in NVME:
             s[k] = num(nv.get(k))
-        table = d.get("nvme_self_test_log", {}).get("table")
-        if table:
-            test = table[0].get("self_test_result", {})
+        tests = table(d.get("nvme_self_test_log"))
+        if tests:
+            test = section(tests[0]).get("self_test_result")
     elif protocol in ("SCSI", "SAS") or any(k.startswith("scsi_") for k in d):
         test_protocol = "SCSI"
-        pending = d.get("scsi_pending_defects")
-        s["pending_defects"] = num(
-            pending.get("count") if isinstance(pending, dict) else pending
-        )
-        cycles = d.get("scsi_start_stop_cycle_counter", {})
-        s["start_stop_cycles"] = num(cycles.get("accumulated_start_stop_cycles"))
-        s["grown_defects"] = num(d.get("scsi_grown_defect_list"))
-        for direction in ("read", "write", "verify"):
-            row = d.get("scsi_error_counter_log", {}).get(direction, {})
-            for key in ("total_errors_corrected", "total_uncorrected_errors"):
-                s[direction + "_" + key] = num(row.get(key))
-        test = (d.get("scsi_self_test_0") or d.get("scsi_self_test_1") or {}).get(
-            "result", {}
-        )
+        test = scsi_fields(d, s)
     else:
-        for attr in d.get("ata_smart_attributes", {}).get("table", []):
-            key = ATA.get(attr.get("name"))
-            if key:
-                value = (
-                    attr.get("value")
-                    if key in ("media_wearout_indicator", "lifetime_remaining_pct")
-                    else attr.get("raw", {}).get("value")
-                )
-                s[key] = num(value)
-        log = d.get("ata_smart_self_test_log", {})
-        table = log.get("extended", {}).get("table") or log.get("standard", {}).get(
-            "table"
-        )
-        test = (
-            table[0].get("status", {})
-            if table
-            else d.get("ata_smart_data", {}).get("self_test", {}).get("status", {})
-        )
+        test = ata_fields(d, s)
     if isinstance(test, str):
         test = {"string": test}
     elif isinstance(test, int):
         test = {"value": test}
+    test = section(test)
     text = test.get("string")
     s["self_test"] = text if isinstance(text, str) else None
     s["self_test_code"] = num(test.get("value"))
@@ -221,7 +250,12 @@ def parse(d, code):
     s["status"] = assess(s, warning)
     if s["status"] == "UNKNOWN" and not s["error"]:
         s["error"] = "SMART health assessment missing"
-    wwn = d.get("wwn", {})
+    s["info"] = device_info(d, protocol)
+    return s
+
+
+def device_info(d, protocol):
+    wwn = section(d.get("wwn"))
     transport = (
         "SATA"
         if "sata_version" in d
@@ -248,11 +282,10 @@ def parse(d, code):
         or d.get("revision"),
         transport=transport,
         wwn=".".join(str(wwn[k]) for k in ("naa", "oui", "id"))
-        if all(k in wwn for k in ("naa", "oui", "id"))
+        if all(type(wwn.get(k)) in (int, str) for k in ("naa", "oui", "id"))
         else d.get("logical_unit_id"),
     )
-    s["info"] = {k: v for k, v in info.items() if isinstance(v, str) and v}
-    return s
+    return {k: v for k, v in info.items() if isinstance(v, str) and v}
 
 
 async def query(name, cfg):
@@ -277,27 +310,22 @@ async def query(name, cfg):
                 except ProcessLookupError:
                     pass
                 await proc.communicate()
-        if proc.returncode < 0 or (proc.returncode & 3 and not proc.returncode & 24):
-            return parse({}, proc.returncode)
-        try:
-            return parse(json.loads(out), proc.returncode)
-        except ValueError:
-            if proc.returncode & 24:
-                result = parse({}, proc.returncode)
-                result["error"] = "invalid smartctl JSON"
-                return result
-            raise
     except asyncio.TimeoutError:
         return unavailable("SMART timeout")
     except OSError as e:
         return unavailable(e.strerror or "cannot run smartctl")
-    except (
-        TypeError,
-        ValueError,
-        KeyError,
-        AttributeError,
-        IndexError,
-        OverflowError,
-        RecursionError,
-    ):
-        return unavailable("invalid smartctl JSON")
+
+    code = proc.returncode
+    if code < 0 or (code & OPEN_FAILURE and not code & HEALTH_FAILURE):
+        return parse({}, code)
+    try:
+        data = json.loads(out)
+    except (ValueError, RecursionError):
+        data = None
+    if isinstance(data, dict):
+        return parse(data, code)
+    if code & HEALTH_FAILURE:
+        result = parse({}, code)
+        result["error"] = "invalid smartctl JSON"
+        return result
+    return unavailable("invalid smartctl JSON", code)

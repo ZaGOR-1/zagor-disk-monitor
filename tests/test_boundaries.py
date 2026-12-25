@@ -2,6 +2,7 @@
 
 import csv
 import io
+import json
 import os
 import runpy
 import sys
@@ -11,11 +12,11 @@ from contextlib import redirect_stderr, redirect_stdout
 from datetime import datetime
 from pathlib import Path
 from threading import Event
-from unittest.mock import Mock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 BIN = Path(__file__).resolve().parents[1] / "bin"
 sys.path.insert(0, str(BIN))
-from zagor import history, linux, metrics
+from zagor import history, linux, metrics, smart
 from zagor.config import options
 
 
@@ -146,3 +147,78 @@ class BoundaryTests(unittest.TestCase):
             defaults = vars(options([]))
         example = vars(options(["--config", str(BIN.parent / "config.ini.example")]))
         self.assertEqual(defaults, {**example, "config": None})
+
+    def test_disk_temps_boundary(self):
+        main = runpy.run_path(str(BIN / "disk-temps"))["main"]
+        documents = [
+            {"temperature": None},
+            [],
+            {"temperature": {"current": True}},
+            {"temperature": {"current": float("nan")}},
+            {"temperature": {"current": 29}, "model_name": "Test\x1b]control"},
+        ]
+        out = io.StringIO()
+        with (
+            patch.object(sys, "argv", ["disk-temps", "--no-color"]),
+            patch("glob.glob", side_effect=[[f"/dev/sd{x}" for x in "abcde"], []]),
+            patch.object(Path, "read_text", return_value="1"),
+            patch(
+                "subprocess.run",
+                side_effect=[Mock(stdout=json.dumps(doc)) for doc in documents],
+            ),
+            redirect_stdout(out),
+        ):
+            self.assertEqual(main(), 0)
+        self.assertNotIn("\x1b", out.getvalue())
+        self.assertIn("Test ]control", out.getvalue())
+        self.assertIn("Disks: 1", out.getvalue())
+
+
+class SmartBoundaryTests(unittest.IsolatedAsyncioTestCase):
+    async def test_failure_bit_survives_optional_corruption(self):
+        for payload in (
+            b"[]",
+            b"not-json",
+            b'{"smart_status":{"passed":false},"temperature":null}',
+        ):
+            proc = Mock(
+                returncode=8, communicate=AsyncMock(return_value=(payload, None))
+            )
+            with patch("asyncio.create_subprocess_exec", return_value=proc):
+                result = await smart.query("sda", Mock(skip_sleeping=False, timeout=1))
+            self.assertEqual(result["status"], "CRITICAL")
+            self.assertIsNone(result["temperature_c"])
+        self.assertIs(result["passed"], False)
+
+    def test_partial_protocol_data(self):
+        for fields in (
+            {
+                "ata_smart_attributes": {
+                    "table": [
+                        None,
+                        {"name": []},
+                        {"name": "Current_Pending_Sector", "raw": {"value": 2}},
+                    ]
+                }
+            },
+            {
+                "scsi_error_counter_log": {"write": None},
+                "scsi_grown_defect_list": 1,
+                "scsi_self_test_0": [],
+            },
+            {
+                "nvme_smart_health_information_log": {"media_errors": 2},
+                "nvme_self_test_log": {"table": [None]},
+            },
+        ):
+            data = dict(
+                fields,
+                power_on_time=None,
+                temperature={"current": float("inf")},
+                wwn=None,
+                smart_status={"passed": True},
+            )
+            result = smart.parse(data, 0)
+            self.assertEqual(result["status"], "WARNING")
+            self.assertIsNone(result["temperature_c"])
+            json.dumps(result, allow_nan=False)
