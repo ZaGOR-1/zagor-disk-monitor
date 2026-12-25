@@ -1,31 +1,35 @@
 #!/usr/bin/env python3
 import argparse
 import csv
+import math
+import stat
 import sys
 import time
 from datetime import datetime, timedelta
 from pathlib import Path
+from threading import TIMEOUT_MAX
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from zagor.metrics import FIELDS, counters, delta
+from zagor.history import open_csv
+from zagor.linux import legacy_snapshot
+from zagor.metrics import FIELDS, delta
 
 
 def snapshot():
-    result = {}
-    for name, sample in counters(Path('/proc/diskstats').read_text().splitlines()):
-        try:
-            if int(Path(f'/sys/block/{name}/size').read_text()) > 0:
-                result[name] = sample
-        except (OSError, ValueError):
-            continue
+    result = legacy_snapshot()
     return time.monotonic(), result
+
 
 def model(name):
     try:
-        return Path(f'/sys/block/{name}/device/model').read_text().strip() or name
+        return (
+            Path(f"/sys/block/{name}/device/model").read_text(errors="replace").strip()
+            or name
+        )
     except OSError:
         return name
+
 
 def rows(old, new, elapsed, stamp, active_only):
     for name, sample in sorted(new.items()):
@@ -33,20 +37,36 @@ def rows(old, new, elapsed, stamp, active_only):
         if metrics is None or (active_only and not any(metrics.values())):
             continue
         values = [metrics[key] for key in FIELDS[4:]]
-        yield (stamp, round(elapsed,3), name, model(name),
-               *(round(v, digits) if v is not None else ''
-                 for v, digits in zip(values, (3,3,2,2,2,2,3,2,0,0))))
+        yield (
+            stamp,
+            round(elapsed, 3),
+            name,
+            model(name),
+            *(
+                round(v, digits) if v is not None else ""
+                for v, digits in zip(
+                    values, (3, 3, 2, 2, 2, 2, 3, 2, 0, 0), strict=True
+                )
+            ),
+        )
+
 
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument('--interval', type=float, default=10)
-    p.add_argument('--directory', type=Path, default=Path('/var/log/disk-io'))
-    p.add_argument('--retention', type=int, default=14)
-    p.add_argument('--active-only', action='store_true')
-    p.add_argument('--once', action='store_true')
+    p.add_argument("--interval", type=float, default=10)
+    p.add_argument("--directory", type=Path, default=Path("/var/log/disk-io"))
+    p.add_argument("--retention", type=int, default=14)
+    p.add_argument("--active-only", action="store_true")
+    p.add_argument("--once", action="store_true")
     a = p.parse_args()
-    if a.interval < 1 or a.retention < 1:
-        p.error('interval and retention must be at least 1')
+    if (
+        not math.isfinite(a.interval)
+        or not 1 <= a.interval <= TIMEOUT_MAX
+        or a.retention < 1
+    ):
+        p.error(
+            "interval must fit a positive timer and retention must be at least one day"
+        )
     a.directory.mkdir(parents=True, exist_ok=True)
     last_day = None
     t0, old = snapshot()
@@ -56,26 +76,34 @@ def main():
         now = datetime.now().astimezone()
         day = now.date()
         if day != last_day:
-            cutoff = day - timedelta(days=a.retention-1)
-            for f in a.directory.glob('????-??-??.csv'):
+            cutoff = day - timedelta(days=min(a.retention - 1, day.toordinal() - 1))
+            for f in a.directory.glob("????-??-??.csv"):
                 try:
-                    date = datetime.strptime(f.stem,'%Y-%m-%d').date()
+                    date = datetime.strptime(f.stem, "%Y-%m-%d").date()
                 except ValueError:
                     continue
-                if date < cutoff:
-                    f.unlink()
+                try:
+                    if date < cutoff and stat.S_ISREG(f.lstat().st_mode):
+                        f.unlink()
+                except FileNotFoundError:
+                    continue
             last_day = day
-        path = a.directory / f'{day.isoformat()}.csv'
-        with path.open('a', newline='', encoding='utf-8') as f:
+        path = a.directory / f"{day.isoformat()}.csv"
+        with open_csv(path, "a") as f:
             writer = csv.writer(f)
             if f.tell() == 0:
                 writer.writerow(FIELDS)
-            writer.writerows(rows(old,new,t1-t0,now.isoformat(timespec='seconds'),a.active_only))
+            writer.writerows(
+                rows(
+                    old, new, t1 - t0, now.isoformat(timespec="seconds"), a.active_only
+                )
+            )
         if a.once:
             break
         t0, old = t1, new
 
-if __name__ == '__main__':
+
+if __name__ == "__main__":
     try:
         main()
     except KeyboardInterrupt:

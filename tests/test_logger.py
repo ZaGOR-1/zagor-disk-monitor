@@ -16,7 +16,7 @@ class LoggerTests(unittest.TestCase):
         new = {'sda': (('8', '0'), [10, 0, 2048, 100, 5, 0, 4096, 100, 0, 500, 2000])}
         with patch.object(logger, 'model', return_value='Test HDD'):
             row, = logger.rows(old, new, 2, 'test', False)
-        record = dict(zip(logger.FIELDS, row))
+        record = dict(zip(logger.FIELDS, row, strict=True))
         self.assertEqual(record['read_mib_s'], 0.5)
         self.assertEqual(record['write_mib_s'], 1.0)
         self.assertEqual(record['read_iops'], 5)
@@ -38,7 +38,8 @@ class LoggerTests(unittest.TestCase):
             row, = logger.rows(idle, idle, 2.0, 'test', False)
         self.assertEqual(row, ('test', 2.0, 'sda', 'Test HDD', 0, 0, 0, 0, '', '', 0, 0, 0, 0))
 
-    def test_idle_and_reset(self):
+    @patch.object(logger, "model", return_value="Fixture")
+    def test_idle_and_reset(self, _model):
         idle = {'sda': (('8', '0'), [0]*11)}
         self.assertEqual(list(logger.rows(idle, idle, 2, 'test', True)), [])
         self.assertEqual(len(list(logger.rows(idle, idle, 2, 'test', False))), 1)

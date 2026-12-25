@@ -1,5 +1,7 @@
 import re
 
+DEVICE = re.compile(r"(?:sd|hd|vd)[a-z]+|nvme[0-9]+n[0-9]+")
+
 FIELDS = (
     "timestamp",
     "sample_s",
@@ -21,19 +23,20 @@ FIELDS = (
 def counters(lines):
     for line in lines:
         p = line.split()
-        if len(p) >= 14 and re.fullmatch(
-            r"sd[a-z]+|nvme[0-9]+n[0-9]+|hd[a-z]+|vd[a-z]+", p[2]
-        ):
-            try:
-                yield p[2], (tuple(p[:2]), list(map(int, p[3:14])))
-            except ValueError:
-                continue
+        if len(p) < 14 or not DEVICE.fullmatch(p[2]):
+            continue
+        try:
+            values = list(map(int, p[3:14]))
+        except ValueError:
+            continue
+        if all(0 <= v < 2**64 for v in values):
+            yield p[2], (tuple(p[:2]), values)
 
 
 def delta(old, new, elapsed):
     if old is None or old[0] != new[0] or elapsed <= 0:
         return None
-    d = [b - a for a, b in zip(old[1], new[1])]
+    d = [b - a for a, b in zip(old[1], new[1], strict=True)]
     if any(v < 0 for i, v in enumerate(d) if i != 8):
         return None
     rb, wb = d[2] * 512, d[6] * 512

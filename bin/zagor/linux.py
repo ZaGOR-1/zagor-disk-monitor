@@ -1,7 +1,6 @@
 from pathlib import Path
 
-from .config import DEVICE
-from .metrics import counters, delta
+from .metrics import DEVICE, counters, delta
 
 SYS = Path("/sys/block")
 PROC = Path("/proc/diskstats")
@@ -65,11 +64,11 @@ def inspect_device(name):
     if read(root, "device/sas_address"):
         info["transport"] = "SAS"
     try:
-        generation = (read(root, "diskseq"), root.stat().st_ino)
+        instance = generation(root)
     except OSError:
         return None
     identity = (
-        generation,
+        instance,
         info["wwn"],
         info["serial"],
         info["model"],
@@ -77,6 +76,28 @@ def inspect_device(name):
         read(root, "dev"),
     )
     return identity, info
+
+
+def generation(root: Path) -> tuple[str | None, int]:
+    return read(root, "diskseq"), root.stat().st_ino
+
+
+def legacy_snapshot(selected=None):
+    """A single kernel sample for the logger or the narrower disk-io display."""
+    result = {}
+    for name, (dev, values) in counters(PROC.read_text().splitlines()):
+        if selected is not None:
+            if not name.startswith(("sd", "nvme")) or (
+                selected and name not in selected
+            ):
+                continue
+        root = SYS / name
+        try:
+            if (number(root, "size") or 0) > 0:
+                result[name] = ((dev, generation(root)), values)
+        except OSError:
+            continue
+    return result
 
 
 def sample(devices, previous, elapsed):
@@ -87,13 +108,13 @@ def sample(devices, previous, elapsed):
         ident = devices[name][0]
         root = SYS / name
         try:
-            if (read(root, "diskseq"), root.stat().st_ino) != ident[0]:
+            if generation(root) != ident[0]:
                 continue
         except OSError:
             continue
         current[name] = ((dev, ident), values)
     result = {}
-    for name, (key, v) in current.items():
+    for name, (_, v) in current.items():
         rates = delta(previous.get(name), current[name], elapsed)
         result[name] = dict(
             total_read_bytes=v[2] * 512,

@@ -2,7 +2,7 @@ import asyncio
 import json
 import math
 
-from .config import DEVICE
+from .metrics import DEVICE
 
 ATA = {
     "Reallocated_Sector_Ct": "reallocated_sectors",
