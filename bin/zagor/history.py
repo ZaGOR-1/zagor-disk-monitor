@@ -7,6 +7,8 @@ PERIODS = ("Today", "24 hours", "7 days", "Retained")
 
 
 def summarize(directory, name, period, now, stop):
+    if stop.is_set():
+        return {"error": "History collection cancelled"}
     end = now.timestamp()
     start = (
         now.replace(hour=0, minute=0, second=0, microsecond=0).timestamp(),
@@ -25,13 +27,15 @@ def summarize(directory, name, period, now, stop):
     try:
         paths = sorted(directory.iterdir())
     except OSError as e:
-        return {"error": e.strerror}
+        return {"error": f"History unavailable: {e.strerror or type(e).__name__}"}
     for path in paths:
         if stop.is_set():
-            break
-        if not path.match("????-??-??.csv") or path.is_symlink() or not path.is_file():
+            return {"error": "History collection cancelled"}
+        if not path.match("????-??-??.csv"):
             continue
         try:
+            if path.is_symlink() or not path.is_file():
+                continue
             date = datetime.strptime(path.stem, "%Y-%m-%d").date()
             if date < datetime.fromtimestamp(start).date():
                 continue
@@ -41,7 +45,7 @@ def summarize(directory, name, period, now, stop):
                     continue
                 for line in f:
                     if stop.is_set():
-                        return {}
+                        return {"error": "History collection cancelled"}
                     try:
                         if not line.endswith("\n"):
                             raise ValueError
@@ -66,7 +70,7 @@ def summarize(directory, name, period, now, stop):
                             if row[k] or not k.endswith("_await_ms")
                         }
                         dt = float(row["sample_s"])
-                        if not 0 < dt <= 1e9 or any(
+                        if not 0.001 <= dt <= 1e9 or any(
                             not 0 <= v <= 1e30 for v in values.values()
                         ):
                             raise ValueError

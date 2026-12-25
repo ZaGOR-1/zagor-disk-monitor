@@ -8,6 +8,14 @@ from .history import summarize
 from .metrics import FIELDS
 
 
+async def observe(name, cfg):
+    result = await smart.query(name, cfg)
+    # Timestamp completion even if the UI is paused until much later.
+    if result["status"] != "UNAVAILABLE":
+        result["collected_at"] = datetime.now().astimezone().isoformat()
+    return result
+
+
 class Monitor:
     def __init__(self, cfg):
         self.cfg = cfg
@@ -66,19 +74,21 @@ class Monitor:
             ):
                 continue
             result = task.result()
+            current = linux.inspect_device(name)
+            if not current or current[0] != task.identity:
+                # A replacement can arrive between periodic discovery passes.
+                for cache in (
+                    self.devices,
+                    self.previous,
+                    self.io,
+                    self.health,
+                    self.due,
+                ):
+                    cache.pop(name, None)
+                self.next_scan = now
+                continue
             old = self.health.get(name)
-            if (
-                result["status"] == "UNAVAILABLE"
-                and old
-                and old["status"] != "UNAVAILABLE"
-            ):
-                result = dict(old, status="STALE", error=result["error"])
-            else:
-                result["collected_at"] = (
-                    None
-                    if result["status"] == "UNAVAILABLE"
-                    else datetime.now().astimezone().isoformat()
-                )
+
             # On older kernels SMART may be the only source of a serial.
             if old:
                 before, after = old.get("info", {}), result.get("info", {})
@@ -89,6 +99,15 @@ class Monitor:
                     self.previous.pop(name, None)
                     self.io.pop(name, None)
                     self.next_scan = now
+                    old = None
+            if old and old["status"] != "UNAVAILABLE" and result.get("error"):
+                # Never suppress a new critical signal with a cached reading.
+                if (
+                    result["status"] == "UNAVAILABLE"
+                    or (result["status"] == "UNKNOWN" and old["status"] != "UNKNOWN")
+                    or (result["status"] == "WARNING" and old["status"] == "CRITICAL")
+                ):
+                    result = dict(old, freshness="STALE", error=result["error"])
             self.health[name] = result
             self.due[name] = now + self.cfg.smart_interval
         if not poll:
@@ -99,7 +118,7 @@ class Monitor:
             if once and name in self.health:
                 continue
             if name not in self.tasks and now >= self.due.get(name, 0):
-                task = asyncio.create_task(smart.query(name, self.cfg))
+                task = asyncio.create_task(observe(name, self.cfg))
                 task.identity = self.devices[name][0]
                 self.tasks[name] = task
 
@@ -107,8 +126,7 @@ class Monitor:
         rows = []
         for name, (_, info) in self.devices.items():
             health = (
-                self.health.get(name)
-                or dict(smart.unavailable(None), status="UNKNOWN", collected_at=None)
+                self.health.get(name) or dict(smart.unavailable(None), status="UNKNOWN")
             ).copy()
             extra = health.pop("info", {})
             details = {k: extra.get(k, v) if v is None else v for k, v in info.items()}
@@ -119,7 +137,7 @@ class Monitor:
             temp = health["temperature_c"]
             thermal = (
                 "UNKNOWN"
-                if temp is None or health["status"] == "STALE"
+                if temp is None or health["freshness"] == "STALE"
                 else "CRITICAL"
                 if temp >= self.cfg.critical
                 else "WARNING"
@@ -142,6 +160,11 @@ class Monitor:
         return rows
 
     def history(self, key, now, paused=False):
+        if self.history_task and self.history_task.cancelled():
+            self.stop.set()
+            self.history_task = None
+            self.history_key = None
+            return {"error": "History collection cancelled"}
         if paused:
             if (
                 key == self.history_key
@@ -172,7 +195,7 @@ class Monitor:
             task.cancel()
         await asyncio.gather(*self.tasks.values(), return_exceptions=True)
         if self.history_task:
-            await self.history_task
+            await asyncio.gather(self.history_task, return_exceptions=True)
 
 
 async def snapshot(m):

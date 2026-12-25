@@ -34,42 +34,49 @@ def discover(cfg):
             or (cfg.include and name not in cfg.include)
         ):
             continue
-        size = number(root, "size")
-        if not size:
-            continue
-        rot = number(root, "queue/rotational")
-        info = dict(
-            path="/dev/" + name,
-            model=read(root, "device/model"),
-            manufacturer=read(root, "device/vendor"),
-            serial=read(root, "device/serial", "serial"),
-            wwn=read(root, "wwid", "device/wwid"),
-            firmware=read(root, "device/firmware_rev", "device/rev"),
-            capacity_bytes=size * 512,
-            transport=read(root, "device/transport"),
-            rotational=bool(rot) if rot in (0, 1) else None,
-            logical_sector_bytes=number(root, "queue/logical_block_size"),
-            physical_sector_bytes=number(root, "queue/physical_block_size"),
-            type="NVMe" if name.startswith("nvme") else {0: "SSD", 1: "HDD"}.get(rot),
-        )
-        if info["manufacturer"] in ("ATA", "SATA", "NVMe"):
-            info["manufacturer"] = None
-        if read(root, "device/sas_address"):
-            info["transport"] = "SAS"
-        try:
-            generation = (read(root, "diskseq"), root.stat().st_ino)
-        except OSError:
-            continue
-        identity = (
-            generation,
-            info["wwn"],
-            info["serial"],
-            info["model"],
-            size,
-            read(root, "dev"),
-        )
-        result[name] = (identity, info)
+        device = inspect_device(name)
+        if device:
+            result[name] = device
     return result
+
+
+def inspect_device(name):
+    root = SYS / name
+    size = number(root, "size")
+    if not size:
+        return None
+    rot = number(root, "queue/rotational")
+    info = dict(
+        path="/dev/" + name,
+        model=read(root, "device/model"),
+        manufacturer=read(root, "device/vendor"),
+        serial=read(root, "device/serial", "serial"),
+        wwn=read(root, "wwid", "device/wwid"),
+        firmware=read(root, "device/firmware_rev", "device/rev"),
+        capacity_bytes=size * 512,
+        transport=read(root, "device/transport"),
+        rotational=bool(rot) if rot in (0, 1) else None,
+        logical_sector_bytes=number(root, "queue/logical_block_size"),
+        physical_sector_bytes=number(root, "queue/physical_block_size"),
+        type="NVMe" if name.startswith("nvme") else {0: "SSD", 1: "HDD"}.get(rot),
+    )
+    if info["manufacturer"] in ("ATA", "SATA", "NVMe"):
+        info["manufacturer"] = None
+    if read(root, "device/sas_address"):
+        info["transport"] = "SAS"
+    try:
+        generation = (read(root, "diskseq"), root.stat().st_ino)
+    except OSError:
+        return None
+    identity = (
+        generation,
+        info["wwn"],
+        info["serial"],
+        info["model"],
+        size,
+        read(root, "dev"),
+    )
+    return identity, info
 
 
 def sample(devices, previous, elapsed):

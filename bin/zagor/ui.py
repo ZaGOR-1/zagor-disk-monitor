@@ -18,7 +18,6 @@ SORT = ("device", "temperature", "utilization", "read", "write", "latency", "SMA
 RANK = {
     "CRITICAL": 5,
     "WARNING": 4,
-    "STALE": 3,
     "UNAVAILABLE": 2,
     "UNKNOWN": 1,
     "PASSED": 0,
@@ -29,7 +28,6 @@ COLORS = {
     "NORMAL": GREEN,
     "WARNING": YELLOW,
     "CRITICAL": RED,
-    "STALE": YELLOW,
 }
 HELP = [
     "Up / Down     Select disk       Enter     Device information",
@@ -80,7 +78,7 @@ def order(row, index):
     io = row["io"]
     return (
         row["device"],
-        row["smart"]["temperature_c"],
+        None if row["smart"]["freshness"] == "STALE" else row["smart"]["temperature_c"],
         io["util_pct"],
         io["read_mib_s"],
         io["write_mib_s"],
@@ -169,11 +167,17 @@ class State:
         return True
 
 
+def health_label(s):
+    return s["status"] + (" STALE" if s.get("freshness") == "STALE" else "")
+
+
 def details(row, view, history, period, ascii_only):
     s, i, io = row["smart"], row["info"], row["io"]
     yield (
-        f"{row['device']}   {i['model'] or '-'}   {s['status']}",
-        COLORS.get(s["status"], GRAY),
+        f"{row['device']}   {health_label(s)}   {i['model'] or '-'}",
+        YELLOW
+        if s.get("freshness") == "STALE" and s["status"] != "CRITICAL"
+        else COLORS.get(s["status"], GRAY),
     )
     if view == 3:
         yield f"{PERIODS[period]}  [t] period | Names may change across boots", CYAN
@@ -184,7 +188,7 @@ def details(row, view, history, period, ascii_only):
                 "No usable samples. Check disk-io-logger and directory access.",
                 YELLOW,
             )
-            yield history.get("error", f"Skipped: {history['skipped']}"), GRAY
+            yield history.get("error") or f"Skipped: {history.get('skipped', 0)}", GRAY
         else:
             d = history
             yield (
@@ -221,14 +225,19 @@ def details(row, view, history, period, ascii_only):
     else:
         if s.get("error"):
             yield s["error"], YELLOW
+        if s.get("collected_at"):
+            yield "Observed " + s["collected_at"], GRAY
+        for reason in s.get("advisories", []):
+            yield "! " + reason, YELLOW
         data = {
             k: v
             for k, v in s.items()
-            if k not in ("error", "status")
+            if k not in ("error", "status", "advisories", "collected_at", "freshness")
             and (v is not None or k in ("passed", "temperature_c", "self_test"))
         }
     for k, v in data.items():
-        yield f"{k.replace('_', ' '):<32} {fmt(v)}", GRAY if v is None else 0
+        label = "SMART reported passed" if k == "passed" else k.replace("_", " ")
+        yield f"{label:<32} {fmt(v)}", GRAY if v is None else 0
 
 
 def layout(m, state, width, height, now, ascii_only):
@@ -237,6 +246,8 @@ def layout(m, state, width, height, now, ascii_only):
     lines = []
 
     def add(text, color=0, selected=False):
+        if width < 56 and "  " in text and state.view in (1, 4):
+            text = " ".join(text.split())
         lines.append((text[: max(width - 1, 0)], color, selected))
 
     temps = [
@@ -282,23 +293,27 @@ def layout(m, state, width, height, now, ascii_only):
                 else None
             )
             body = list(details(rows[idx], state.view, hist, state.period, ascii_only))
+            if room > 1:
+                # Keep freshness and severity visible while scrolling measurements.
+                add(*body.pop(0))
+                room -= 1
         state.scroll = min(state.scroll, max(0, len(body) - room))
         for line, color in body[state.scroll : state.scroll + room]:
             add(line, color)
     else:
         overview = state.view == 0
         narrow = width < 79
-        model = max(8, min(28, width - 71))
+        model = max(7, min(28, width - 73))
         if narrow:
             add(
-                " Device    C    SMART       Busy%"
+                " Device    C    SMART          Busy%"
                 if overview
                 else " Device     R MiB/s W MiB/s Busy%",
                 CYAN,
             )
         elif overview:
             add(
-                f" Device    {'Model':<{model}} Type  Size     C SMART       R MiB/s W MiB/s Busy%",
+                f" Device    {'Model':<{model}} Type  Size     C SMART          R MiB/s W MiB/s Busy%",
                 CYAN,
             )
         else:
@@ -316,6 +331,8 @@ def layout(m, state, width, height, now, ascii_only):
             rates = " ".join(compact(io[k], 7) for k in ("read_mib_s", "write_mib_s"))
             thermal = r["temperature_status"]
             status = s["status"]
+            stale = s["freshness"] == "STALE"
+            current_temp = None if stale else s["temperature_c"]
             alert = "!" if thermal in ("WARNING", "CRITICAL") else " "
             if overview:
                 desc = (
@@ -325,14 +342,14 @@ def layout(m, state, width, height, now, ascii_only):
                 )
                 line = (
                     desc
-                    + f"{compact(s['temperature_c'], 4)}{alert}{status:<11} "
+                    + f"{compact(current_temp, 4)}{alert}{health_label(s):<14} "
                     + ("" if narrow else rates + " ")
                 )
                 color = (
                     RED
                     if "CRITICAL" in (status, thermal)
                     else YELLOW
-                    if "WARNING" in (status, thermal)
+                    if stale or "WARNING" in (status, thermal)
                     else COLORS.get(status, GRAY)
                 )
             else:
@@ -368,7 +385,10 @@ def layout(m, state, width, height, now, ascii_only):
     lines = lines[: max(0, height - 2)]
     while len(lines) < height - 2:
         add("")
-    add("Up/Down select  Tab views  Enter info  Esc back  ? help  q quit", CYAN)
+    if width < 65:
+        add("Tab views  ? help  q quit", CYAN)
+    else:
+        add("Up/Down select  Tab views  Enter info  Esc back  ? help  q quit", CYAN)
     add(
         "F2 Overview  F3 SMART  F4 I/O  F5 History  s/r sort  p pause  h idle  PgDn",
         GRAY,

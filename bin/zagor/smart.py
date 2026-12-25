@@ -36,6 +36,10 @@ FIELDS = (
     "power_on_hours",
     "power_cycles",
     "self_test",
+    "self_test_code",
+    "start_stop_cycles",
+    "pending_defects",
+    "collected_at",
     *ATA.values(),
     *NVME,
     "grown_defects",
@@ -45,12 +49,87 @@ FIELDS = (
 
 def unavailable(reason, code=None):
     return dict(
-        dict.fromkeys(FIELDS), status="UNAVAILABLE", error=reason, exit_code=code
+        dict.fromkeys(FIELDS),
+        status="UNAVAILABLE",
+        freshness="UNAVAILABLE",
+        advisories=[],
+        error=reason,
+        exit_code=code,
     )
 
 
 def num(v):
     return v if type(v) in (int, float) and math.isfinite(v) else None
+
+
+def self_test_advisory(protocol, value, text, passed):
+    # ATA stores the result in the high nibble and progress in the low one.
+    if isinstance(value, int):
+        if protocol == "SCSI":
+            code = value
+            failed = range(4, 8)
+            if code == 3:
+                return "self-test incomplete (error)"
+        elif protocol == "NVMe":
+            code = value
+            failed = range(5, 8)
+        else:
+            code = value >> 4
+            failed = range(3, 9)
+        if code in failed:
+            return "failed self-test"
+        return None
+    label = (text or "").lower()
+    if any(word in label for word in ("aborted", "interrupted", "in progress")):
+        return None
+    if "incomplete" in label:
+        return "self-test incomplete (error)"
+    if passed is False or any(word in label for word in ("failed", "failure", "fatal")):
+        return "failed self-test"
+    return None
+
+
+def assess(s, test_warning):
+    # Keep the device's reported boolean untouched. Counts can be historical.
+    reasons = s["advisories"]
+    for key in (
+        "reallocated_sectors",
+        "pending_sectors",
+        "offline_uncorrectable",
+        "reported_uncorrectable",
+        "crc_errors",
+        "media_errors",
+        "grown_defects",
+        "pending_defects",
+        "read_total_uncorrected_errors",
+        "write_total_uncorrected_errors",
+        "verify_total_uncorrected_errors",
+    ):
+        if (s[key] or 0) > 0:
+            reasons.append(key.replace("_", " "))
+    if test_warning:
+        reasons.append(test_warning)
+    if (s["percentage_used"] or 0) >= 100 or s["lifetime_remaining_pct"] == 0:
+        reasons.append("rated lifetime consumed")
+    if s["available_spare"] is not None and s["available_spare"] < (
+        s["available_spare_threshold"] or 0
+    ):
+        reasons.append("low spare capacity")
+    code = s["exit_code"]
+    for bit, label in (
+        (32, "past threshold crossing"),
+        (64, "error log entries"),
+        (128, "self-test log errors"),
+    ):
+        if code & bit:
+            reasons.append(label)
+    if s["passed"] is False or code & 24 or s["critical_warning"]:
+        return "CRITICAL"
+    if reasons:
+        return "WARNING"
+    if code & 4 or s["passed"] is None:
+        return "UNKNOWN"
+    return "PASSED"
 
 
 def parse(d, code):
@@ -73,6 +152,8 @@ def parse(d, code):
     s = dict(
         dict.fromkeys(FIELDS),
         protocol=protocol,
+        freshness="FRESH",
+        advisories=[],
         temperature_c=temp if temp is not None else num(nv.get("temperature")),
         passed=passed if type(passed) is bool else None,
         exit_code=code,
@@ -84,13 +165,22 @@ def parse(d, code):
         error="partial SMART command failure" if code & 4 else None,
     )
     test = {}
+    test_protocol = "ATA"
     if nv or protocol == "NVMe":
+        test_protocol = "NVMe"
         for k in NVME:
             s[k] = num(nv.get(k))
         table = d.get("nvme_self_test_log", {}).get("table")
         if table:
             test = table[0].get("self_test_result", {})
-    elif protocol == "SCSI" or "scsi_error_counter_log" in d:
+    elif protocol in ("SCSI", "SAS") or any(k.startswith("scsi_") for k in d):
+        test_protocol = "SCSI"
+        pending = d.get("scsi_pending_defects")
+        s["pending_defects"] = num(
+            pending.get("count") if isinstance(pending, dict) else pending
+        )
+        cycles = d.get("scsi_start_stop_cycle_counter", {})
+        s["start_stop_cycles"] = num(cycles.get("accumulated_start_stop_cycles"))
         s["grown_defects"] = num(d.get("scsi_grown_defect_list"))
         for direction in ("read", "write", "verify"):
             row = d.get("scsi_error_counter_log", {}).get(direction, {})
@@ -118,38 +208,19 @@ def parse(d, code):
             if table
             else d.get("ata_smart_data", {}).get("self_test", {}).get("status", {})
         )
-    s["self_test"] = test.get("string")
-    if not isinstance(s["self_test"], str):
-        s["self_test"] = None
-    if s["passed"] is False or code & 24 or s["critical_warning"]:
-        status = "CRITICAL"
-    elif (
-        code & 224
-        or test.get("passed") is False
-        or any(
-            s.get(k)
-            for k in (
-                "pending_sectors",
-                "offline_uncorrectable",
-                "reported_uncorrectable",
-                "media_errors",
-                "read_total_uncorrected_errors",
-                "write_total_uncorrected_errors",
-                "verify_total_uncorrected_errors",
-            )
-        )
-        or (s["percentage_used"] or 0) >= 100
-        or (
-            s["available_spare"] is not None
-            and s["available_spare"] < (s["available_spare_threshold"] or 0)
-        )
-    ):
-        status = "WARNING"
-    elif code & 4 or s["passed"] is None:
-        status = "UNKNOWN"
-    else:
-        status = "PASSED"
-    s["status"] = status
+    if isinstance(test, str):
+        test = {"string": test}
+    elif isinstance(test, int):
+        test = {"value": test}
+    text = test.get("string")
+    s["self_test"] = text if isinstance(text, str) else None
+    s["self_test_code"] = num(test.get("value"))
+    warning = self_test_advisory(
+        test_protocol, s["self_test_code"], s["self_test"], test.get("passed")
+    )
+    s["status"] = assess(s, warning)
+    if s["status"] == "UNKNOWN" and not s["error"]:
+        s["error"] = "SMART health assessment missing"
     wwn = d.get("wwn", {})
     transport = (
         "SATA"
@@ -158,15 +229,27 @@ def parse(d, code):
         if "sas_protocol_port" in d
         else protocol
     )
+    scsi_transport = d.get("scsi_transport_protocol")
+    if isinstance(scsi_transport, dict):
+        scsi_transport = (
+            "SAS" if scsi_transport.get("value") == 6 else scsi_transport.get("name")
+        )
+    if isinstance(scsi_transport, str) and scsi_transport:
+        transport = "SAS" if scsi_transport.startswith("SAS") else scsi_transport
     info = dict(
-        model=d.get("model_name") or d.get("product"),
-        manufacturer=d.get("vendor"),
+        model=d.get("model_name")
+        or d.get("scsi_model_name")
+        or d.get("scsi_product")
+        or d.get("product"),
+        manufacturer=d.get("scsi_vendor") or d.get("vendor"),
         serial=d.get("serial_number"),
-        firmware=d.get("firmware_version") or d.get("revision"),
+        firmware=d.get("firmware_version")
+        or d.get("scsi_revision")
+        or d.get("revision"),
         transport=transport,
         wwn=".".join(str(wwn[k]) for k in ("naa", "oui", "id"))
         if all(k in wwn for k in ("naa", "oui", "id"))
-        else None,
+        else d.get("logical_unit_id"),
     )
     s["info"] = {k: v for k, v in info.items() if isinstance(v, str) and v}
     return s

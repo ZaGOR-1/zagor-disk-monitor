@@ -28,6 +28,16 @@ class LoggerTests(unittest.TestCase):
         self.assertEqual(record['read_bytes'], 1048576)
         self.assertEqual(record['write_bytes'], 2097152)
 
+    def test_legacy_idle_csv_contract(self):
+        self.assertEqual(','.join(logger.FIELDS),
+                         'timestamp,sample_s,device,model,read_mib_s,write_mib_s,'
+                         'read_iops,write_iops,read_await_ms,write_await_ms,queue,'
+                         'util_pct,read_bytes,write_bytes')
+        idle = {'sda': (('8', '0'), [0]*11)}
+        with patch.object(logger, 'model', return_value='Test HDD'):
+            row, = logger.rows(idle, idle, 2.0, 'test', False)
+        self.assertEqual(row, ('test', 2.0, 'sda', 'Test HDD', 0, 0, 0, 0, '', '', 0, 0, 0, 0))
+
     def test_idle_and_reset(self):
         idle = {'sda': (('8', '0'), [0]*11)}
         self.assertEqual(list(logger.rows(idle, idle, 2, 'test', True)), [])
