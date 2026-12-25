@@ -24,7 +24,7 @@ Real output from a Lenovo ThinkStation D30 running Proxmox VE.
 | `disk-io-logger` | Daily CSV history from kernel counters | 10 s |
 | `disk-io-logger.service` | Background collection with systemd | On boot when enabled |
 
-## Unified monitor v1.1.0
+## Unified monitor v1.1.1
 
 Requires Python 3.10+. After installation run `sudo zagor-monitor`. Without root, kernel metrics remain available when SMART access is denied. Use Tab to switch views, arrows to select a disk, Enter for details, ? for help and q to quit. Use `zagor-monitor --json` for a snapshot.
 
@@ -115,9 +115,10 @@ sh -n install.sh
 DESTDIR="$(mktemp -d)" sh install.sh
 ```
 
-CI checks Ubuntu 22.04 and 24.04 for main, feature branches and pull requests to main. Tests use synthetic data, a Linux pseudo-terminal and a staged installation. They require no physical disks or root privileges.
+CI checks Ubuntu 22.04 and 24.04 for main, feature and refactor branches and pull requests to main. Tests use synthetic data, a Linux pseudo-terminal and a staged installation. They require no physical disks or root privileges.
+
+[v1.1.1 architecture audit and verification](docs/audits/v1.1.1-code-quality-audit.md)
 
 ## License
 
 Released under the [MIT License](LICENSE).
-
