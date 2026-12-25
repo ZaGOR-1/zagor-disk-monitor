@@ -1,4 +1,4 @@
-# zagor-monitor 1.1.0
+# zagor-monitor 1.1.1
 
 [Українська](monitor.uk.md)
 
@@ -52,3 +52,10 @@ SCSI/SAS `start_stop_cycles` counts spindle start/stop cycles independently of `
 - For blank history check the directory permissions and logger status. Use the main README for optional service setup. For display issues check TERM, try UTF-8, ascii=yes or --no-color. Use 80×24 or larger for full tables. Add /usr/local/sbin to PATH if needed.
 - In `bin/zagor`, config validates options, linux discovers sysfs identity and samples diskstats, metrics shares arithmetic with the logger, smart runs up to two asynchronous queries, history streams CSV on one worker, state schedules collection and ui renders curses. Disk generation, sysfs inode and available identifiers invalidate baselines. An undetected swap with indistinguishable identifiers can remain ambiguous.
 - Run the [developer checks](../README.md#development-and-tests) with synthetic fixtures. The Linux pseudo-terminal test checks terminal restoration without querying disks.
+
+
+## v1.1.1 compatibility
+
+Install the utilities together with `install.sh`. The sibling `zagor/` directory is required by `disk-io`, `disk-io-logger` and `zagor-monitor`. The first sample after a detected replacement establishes a new baseline. Use a trusted log directory. Daily CSVs must be regular files. The logger refuses to append through symbolic links or pipes. History skips these files, incomplete records and lines over 131072 characters including the line ending.
+
+The logger replaces nonprinting model characters with spaces and preserves CSV quoting. History skips individual lines with invalid UTF-8. It does not reassemble older multiline records or rewrite files.

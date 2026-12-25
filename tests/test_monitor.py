@@ -638,6 +638,13 @@ class MonitorTests(unittest.IsolatedAsyncioTestCase):
 
     @unittest.skipUnless(sys.platform.startswith("linux"), "Linux pseudo-terminal")
     def test_curses_exit(self):
+        self.check_terminal(False)
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "Linux pseudo-terminal")
+    def test_curses_exception(self):
+        self.check_terminal(True)
+
+    def check_terminal(self, fail):
         import pty
         import termios
 
@@ -651,10 +658,26 @@ sys.path.insert(0,sys.argv.pop(1))
 from zagor import linux
 linux.SYS=Path(sys.argv.pop(1))/'missing'
 linux.PROC=linux.SYS/'diskstats'
+if sys.argv.pop(1) == 'fail':
+    from zagor import ui
+    original=ui.State.key
+    def key(state,key,rows):
+        if key == '?':
+            raise RuntimeError('synthetic input error')
+        return original(state,key,rows)
+    ui.State.key=key
 runpy.run_path(str(Path(sys.path[0])/'zagor-monitor'),run_name='__main__')
 """
         with subprocess.Popen(
-            [sys.executable, "-c", script, str(BIN), str(self.root), *self.args],
+            [
+                sys.executable,
+                "-c",
+                script,
+                str(BIN),
+                str(self.root),
+                "fail" if fail else "ok",
+                *self.args,
+            ],
             stdin=slave,
             stdout=slave,
             stderr=subprocess.PIPE,
@@ -669,7 +692,11 @@ runpy.run_path(str(Path(sys.path[0])/'zagor-monitor'),run_name='__main__')
                     output += os.read(master, 4096)
                 os.write(master, b"?q")
                 _, err = proc.communicate(timeout=5)
-                self.assertEqual(proc.returncode, 0, err)
+                if fail:
+                    self.assertNotEqual(proc.returncode, 0)
+                    self.assertIn(b"synthetic input error", err)
+                else:
+                    self.assertEqual(proc.returncode, 0, err)
                 self.assertEqual(before, termios.tcgetattr(slave))
 
             finally:

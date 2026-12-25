@@ -1,11 +1,9 @@
 import argparse
 import configparser
-import re
 from pathlib import Path
 
 from . import VERSION
-
-DEVICE = re.compile(r"(?:sd|hd|vd)[a-z]+|nvme[0-9]+n[0-9]+")
+from .metrics import DEVICE
 
 
 def options(argv=None):

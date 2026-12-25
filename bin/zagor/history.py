@@ -1,9 +1,63 @@
 import csv
+import os
+import re
+import stat
 from datetime import datetime
+from pathlib import Path
+from typing import TextIO
 
 from .metrics import FIELDS
 
 PERIODS = ("Today", "24 hours", "7 days", "Retained")
+
+
+# The logger emits one physical line per sample. Allow much more than
+# a normal record but bound allocations before handing data to csv.reader.
+DEVICE_INDEX = FIELDS.index("device")
+MAX_LINE = 128 * 1024
+INVALID_UTF8 = re.compile(r"[\udc80-\udcff]")
+
+
+def _regular_file(path: str, flags: int) -> int:
+    # The configured parent is trusted. Do not follow the final component.
+    flags |= getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    fd = os.open(path, flags, 0o666)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError("Expected a regular CSV file")
+        return fd
+    except OSError:
+        os.close(fd)
+        raise
+
+
+def open_csv(path: Path, mode: str) -> TextIO:
+    try:
+        entry = path.lstat()
+    except FileNotFoundError:
+        if mode != "a":
+            raise
+    else:
+        if not stat.S_ISREG(entry.st_mode):
+            raise OSError(f"Expected a regular CSV file: {path}")
+    # Preserve undecodable bytes until the bounded reader can isolate their line.
+    errors = "surrogateescape" if mode == "r" else "strict"
+    return open(
+        path, mode, encoding="utf8", errors=errors, newline="", opener=_regular_file
+    )
+
+
+def records(stream, stop):
+    while not stop.is_set():
+        line = stream.readline(MAX_LINE + 1)
+        if not line:
+            return
+        if len(line) > MAX_LINE:
+            while line and not line.endswith(("\n", "\r")) and not stop.is_set():
+                line = stream.readline(MAX_LINE + 1)
+            yield ""
+        else:
+            yield line
 
 
 def summarize(directory, name, period, now, stop):
@@ -34,30 +88,28 @@ def summarize(directory, name, period, now, stop):
         if not path.match("????-??-??.csv"):
             continue
         try:
-            if path.is_symlink() or not path.is_file():
-                continue
             date = datetime.strptime(path.stem, "%Y-%m-%d").date()
             if date < datetime.fromtimestamp(start).date():
                 continue
-            with path.open(encoding="utf8", newline="") as f:
-                if next(csv.reader([f.readline()]), []) != list(FIELDS):
+            with open_csv(path, "r") as f:
+                lines = records(f, stop)
+                if next(csv.reader([next(lines, "")]), []) != list(FIELDS):
                     totals["skipped"] += 1
                     continue
-                for line in f:
+                for line in lines:
                     if stop.is_set():
                         return {"error": "History collection cancelled"}
                     try:
-                        if not line.endswith("\n"):
+                        if not line.endswith("\n") or (
+                            not line.isascii() and INVALID_UTF8.search(line)
+                        ):
                             raise ValueError
-                        row = dict(
-                            zip(
-                                FIELDS,
-                                next(csv.reader([line], strict=True)),
-                                strict=True,
-                            )
-                        )
-                        if row["device"] != name:
+                        fields = next(csv.reader([line], strict=True))
+                        if len(fields) != len(FIELDS):
+                            raise ValueError
+                        if fields[DEVICE_INDEX] != name:
                             continue
+                        row = dict(zip(FIELDS, fields, strict=True))
                         stamp = datetime.fromisoformat(row["timestamp"])
                         if stamp.tzinfo is None:
                             raise ValueError
@@ -105,6 +157,8 @@ def summarize(directory, name, period, now, stop):
                     last = t
         except (ValueError, OSError, csv.Error):
             totals["skipped"] += 1
+    if stop.is_set():
+        return {"error": "History collection cancelled"}
     if totals["seconds"]:
         totals["util"] /= totals["seconds"]
         for op, (ops, delay) in weights.items():
