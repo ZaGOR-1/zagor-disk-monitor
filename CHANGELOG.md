@@ -2,7 +2,7 @@
 
 Notable changes to ZAGOR Disk Monitor are documented here.
 
-## 1.1.0 — Unreleased
+## [1.1.0] - 2026-12-26
 
 - Fixed History rendering for unavailable directories and cancelled reads.
 - Separated cached SMART freshness, reported health and advisory severity. Added SAS identification, cycle and defect counters and protocol-specific self-test handling.
@@ -31,4 +31,5 @@ First versioned release of the existing Linux and Proxmox disk monitoring toolki
 
 The existing monitoring utilities and installer are unchanged.
 
+[1.1.0]: https://github.com/ZaGOR-1/zagor-disk-monitor/releases/tag/v1.1.0
 [1.0.0]: https://github.com/ZaGOR-1/zagor-disk-monitor/releases/tag/v1.0.0
