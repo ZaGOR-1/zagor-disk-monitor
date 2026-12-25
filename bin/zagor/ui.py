@@ -68,26 +68,26 @@ def size(b):
     if b is None:
         return "-"
     for unit in "BKMGTPE":
-        if b < 1000:
-            break
+        if b < 1000 or unit == "E":
+            return f"{b:.3g}{unit}"
         b /= 1000
-    return f"{b:.3g}{unit}"
 
 
 def order(row, index):
+    if index == 0:
+        return row["device"]
+    if index == 1:
+        smart = row["smart"]
+        return None if smart["freshness"] == "STALE" else smart["temperature_c"]
+    if index == 6:
+        return RANK[row["smart"]["status"]]
     io = row["io"]
-    return (
-        row["device"],
-        None if row["smart"]["freshness"] == "STALE" else row["smart"]["temperature_c"],
-        io["util_pct"],
-        io["read_mib_s"],
-        io["write_mib_s"],
-        max(
+    if index == 5:
+        return max(
             (v for v in (io["read_await_ms"], io["write_await_ms"]) if v is not None),
             default=None,
-        ),
-        RANK[row["smart"]["status"]],
-    )[index]
+        )
+    return io[("util_pct", "read_mib_s", "write_mib_s")[index - 2]]
 
 
 class State:
@@ -115,9 +115,15 @@ class State:
                     )
                 )
             ]
-        known = [r for r in rows if order(r, self.sort) is not None]
-        known.sort(key=lambda r: order(r, self.sort), reverse=self.reverse)
-        rows = known + [r for r in rows if order(r, self.sort) is None]
+        known, missing = [], []
+        for row in rows:
+            key = order(row, self.sort)
+            if key is None:
+                missing.append(row)
+            else:
+                known.append((key, row))
+        known.sort(key=lambda pair: pair[0], reverse=self.reverse)
+        rows = [row for _, row in known] + missing
         if not any(r["device"] == self.selected for r in rows):
             self.selected = rows[0]["device"] if rows else None
         return rows

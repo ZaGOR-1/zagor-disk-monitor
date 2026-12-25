@@ -1,5 +1,6 @@
 """Offline regression cases for v1.1.1."""
 
+import asyncio
 import csv
 import io
 import json
@@ -12,12 +13,14 @@ from contextlib import redirect_stderr, redirect_stdout
 from datetime import datetime
 from pathlib import Path
 from threading import Event
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
 BIN = Path(__file__).resolve().parents[1] / "bin"
 sys.path.insert(0, str(BIN))
-from zagor import history, linux, metrics, smart
+from zagor import history, linux, metrics, smart, ui
 from zagor.config import options
+from zagor.state import Monitor
 
 
 class BoundaryTests(unittest.TestCase):
@@ -222,3 +225,133 @@ class SmartBoundaryTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(result["status"], "WARNING")
             self.assertIsNone(result["temperature_c"])
             json.dumps(result, allow_nan=False)
+
+
+class SchedulerTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.cfg = SimpleNamespace(
+            history=None,
+            interval=2,
+            smart_interval=45,
+            discovery_interval=15,
+            warning=45,
+            critical=55,
+        )
+        self.m = Monitor(self.cfg)
+        self.addAsyncCleanup(self.m.close)
+        self.devices = {"sda": (1, {})}
+        for target, value in (
+            ("discover", lambda cfg: self.devices.copy()),
+            ("inspect_device", self.devices.get),
+            ("sample", lambda devices, *_: ({}, {k: {} for k in devices})),
+        ):
+            mock = patch.object(linux, target, side_effect=value)
+            mock.start()
+            self.addCleanup(mock.stop)
+
+    async def test_slow_history_is_displayed(self):
+        with patch("zagor.state.summarize", return_value={"samples": 12}) as worker:
+            key = ("sda", 0)
+            self.assertIsNone(self.m.history(key, 1))
+            await self.m.history_task
+            self.assertEqual(self.m.history(key, 100), {"samples": 12})
+            self.assertEqual(worker.call_count, 1)
+
+    async def test_overdue_after_pause_and_stale_error(self):
+        with patch.object(
+            smart,
+            "query",
+            side_effect=[
+                smart.parse({"smart_status": {"passed": False}}, 0),
+                smart.unavailable("timeout"),
+            ],
+        ):
+            self.m.tick(1)
+            await self.m.tasks["sda"]
+            self.m.tick(100)
+            self.assertIn("sda", self.m.tasks)
+            await self.m.tasks["sda"]
+            self.m.tick(101)
+            result = self.m.health["sda"]
+            self.assertEqual(
+                (result["status"], result["freshness"]), ("CRITICAL", "STALE")
+            )
+
+    async def test_late_result_after_replacement(self):
+        async def late(*args):
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                return smart.parse({"smart_status": {"passed": False}}, 0)
+
+        with patch.object(smart, "query", side_effect=late):
+            self.m.tick(1)
+            await asyncio.sleep(0)
+            self.devices["sda"] = (2, {})
+            self.m.tick(17)
+            await self.m.tasks["sda"]
+            self.m.tick(18, poll=False)
+            self.assertFalse(self.m.health or self.m.due)
+
+    async def test_64_devices_progress_and_cleanup(self):
+        self.devices.update({f"nvme{i}n1": (i, {}) for i in range(63)})
+        waiting = asyncio.Event()
+        seen = []
+
+        async def query(name, cfg):
+            seen.append(name)
+            if name == "sda":
+                await waiting.wait()
+            return smart.unavailable("mock")
+
+        with patch.object(smart, "query", side_effect=query):
+            for _ in range(66):
+                self.m.tick(1)
+                self.assertLessEqual(len(self.m.tasks), 2)
+                await asyncio.sleep(0)
+            self.assertEqual(set(seen), set(self.devices))
+            self.assertEqual(len(seen), 64)
+            self.assertEqual(len(self.m.health), 63)
+            await self.m.close()
+            self.assertTrue(all(task.done() for task in self.m.tasks.values()))
+
+    async def test_concurrent_real_children_timeout_and_success(self):
+        self.devices["sdb"] = (2, {})
+        self.cfg.skip_sleeping = False
+        self.cfg.timeout = 2
+        launch = asyncio.create_subprocess_exec
+        children = []
+
+        async def spawn(*args, **kwargs):
+            script = (
+                "import time; time.sleep(30)"
+                if args[-1] == "/dev/sda"
+                else "print("
+                + repr(json.dumps({"smart_status": {"passed": True}}))
+                + ")"
+            )
+            child = await launch(sys.executable, "-c", script, **kwargs)
+            children.append(child)
+            return child
+
+        with patch("asyncio.create_subprocess_exec", side_effect=spawn):
+            self.m.tick(1)
+            await asyncio.wait_for(asyncio.gather(*self.m.tasks.values()), 8)
+            self.m.tick(4, poll=False)
+            self.assertEqual(self.m.health["sda"]["error"], "SMART timeout")
+            self.assertEqual(self.m.health["sdb"]["status"], "PASSED")
+            self.assertTrue(all(child.returncode is not None for child in children))
+
+    def test_all_sort_orders_missing_last(self):
+        self.m.devices = {"sda": (1, {}), "sdb": (2, {})}
+        self.m.health["sdb"] = smart.parse(
+            {"temperature": {"current": 40}, "smart_status": {"passed": False}}, 0
+        )
+        self.m.io["sdb"] = dict(
+            util_pct=0, read_mib_s=0, write_mib_s=1, write_await_ms=5
+        )
+        state = ui.State()
+        for index in range(1, 6):
+            state.sort = index
+            for state.reverse in (False, True):
+                self.assertEqual(state.visible(self.m.rows())[0]["device"], "sdb")

@@ -7,13 +7,8 @@ from . import VERSION, linux, smart
 from .history import summarize
 from .metrics import FIELDS
 
-
-async def observe(name, cfg):
-    result = await smart.query(name, cfg)
-    # Timestamp completion even if the UI is paused until much later.
-    if result["status"] != "UNAVAILABLE":
-        result["collected_at"] = datetime.now().astimezone().isoformat()
-    return result
+SMART_WORKERS = 2
+HISTORY_INTERVAL = 60
 
 
 class Monitor:
@@ -29,98 +24,123 @@ class Monitor:
         self.last = self.next_io = self.next_scan = 0
         self.history_task = None
         self.history_key = None
-        self.next_history = 0
+        self.next_history = None
         self.stop = Event()
 
-    def tick(self, now, once=False, poll=True):
+    def tick(self, now: float, once=False, poll=True) -> None:
         if now >= self.next_scan:
-            try:
-                devices = linux.discover(self.cfg)
-                self.errors.pop("scan", None)
-            except OSError:
-                devices = {}
-                self.errors["scan"] = "sysfs unavailable"
-            for name, (identity, _) in self.devices.items():
-                if devices.get(name, (None,))[0] != identity:
-                    for cache in (self.previous, self.io, self.health, self.due):
-                        cache.pop(name, None)
-                    if name in self.tasks:
-                        self.tasks[name].cancel()
-            self.devices = devices
-            self.next_scan = now + self.cfg.discovery_interval
+            self._discover(now)
         if now >= self.next_io:
-            try:
-                self.previous, self.io = linux.sample(
-                    self.devices, self.previous, now - self.last
-                )
-                self.errors.pop("io", None)
-                if self.io.keys() != self.devices.keys():
-                    self.errors["io"] = "missing diskstats"
-                    if not once:
-                        self.next_scan = now
-            except OSError:
-                self.previous, self.io = {}, {}
-                self.errors["io"] = "diskstats unavailable"
-            self.last = now
-            self.next_io = now + self.cfg.interval
-        for name, task in list(self.tasks.items()):
-            if not task.done():
-                continue
-            del self.tasks[name]
-            if (
-                task.cancelled()
-                or name not in self.devices
-                or task.identity != self.devices[name][0]
-            ):
-                continue
-            result = task.result()
-            current = linux.inspect_device(name)
-            if not current or current[0] != task.identity:
-                # A replacement can arrive between periodic discovery passes.
-                for cache in (
-                    self.devices,
-                    self.previous,
-                    self.io,
-                    self.health,
-                    self.due,
-                ):
-                    cache.pop(name, None)
-                self.next_scan = now
-                continue
-            old = self.health.get(name)
+            self._sample(now, once)
+        self._finish_polls(now, once)
+        if poll and len(self.tasks) < SMART_WORKERS:
+            self._start_polls(now, once)
 
-            # On older kernels SMART may be the only source of a serial.
-            if old:
-                before, after = old.get("info", {}), result.get("info", {})
-                if any(
-                    before.get(k) and after.get(k) and before[k] != after[k]
-                    for k in ("serial", "wwn")
-                ):
-                    self.previous.pop(name, None)
-                    self.io.pop(name, None)
+    def _forget(self, name):
+        for cache in (self.previous, self.io, self.health, self.due):
+            cache.pop(name, None)
+        task = self.tasks.get(name)
+        if task is not None:
+            if task.done():
+                del self.tasks[name]
+                if not task.cancelled():
+                    task.result()  # Discard obsolete data but surface programming errors.
+            else:
+                task.cancel()  # Keep its slot occupied until cleanup finishes.
+
+    def _discover(self, now):
+        try:
+            devices = linux.discover(self.cfg)
+            self.errors.pop("scan", None)
+        except OSError:
+            devices = {}
+            self.errors["scan"] = "sysfs unavailable"
+        for name, (identity, _) in self.devices.items():
+            if devices.get(name, (None,))[0] != identity:
+                self._forget(name)
+        self.devices = devices
+        self.next_scan = now + self.cfg.discovery_interval
+
+    def _sample(self, now, once):
+        try:
+            self.previous, self.io = linux.sample(
+                self.devices, self.previous, now - self.last
+            )
+            self.errors.pop("io", None)
+            if self.io.keys() != self.devices.keys():
+                self.errors["io"] = "missing diskstats"
+                if not once:
                     self.next_scan = now
-                    old = None
-            if old and old["status"] != "UNAVAILABLE" and result.get("error"):
-                # Never suppress a new critical signal with a cached reading.
-                if (
-                    result["status"] == "UNAVAILABLE"
-                    or (result["status"] == "UNKNOWN" and old["status"] != "UNKNOWN")
-                    or (result["status"] == "WARNING" and old["status"] == "CRITICAL")
-                ):
-                    result = dict(old, freshness="STALE", error=result["error"])
-            self.health[name] = result
-            self.due[name] = now + self.cfg.smart_interval
-        if not poll:
-            return
+        except OSError:
+            self.previous, self.io = {}, {}
+            self.errors["io"] = "diskstats unavailable"
+        self.last = now
+        self.next_io = now + self.cfg.interval
+
+    async def _observe(self, name, identity, started):
+        before = time.monotonic()
+        result = await smart.query(name, self.cfg)
+        if self.devices.get(name, (None,))[0] != identity:
+            return None
+        # Keep the tick's clock origin and exclude time spent paused after completion.
+        self.due[name] = started + (time.monotonic() - before) + self.cfg.smart_interval
+        if result["status"] != "UNAVAILABLE":
+            result["collected_at"] = datetime.now().astimezone().isoformat()
+        return result
+
+    def _start_polls(self, now, once):
         for name in sorted(self.devices, key=lambda n: self.due.get(n, 0)):
-            if len(self.tasks) >= 2:
+            if len(self.tasks) >= SMART_WORKERS:
                 break
             if once and name in self.health:
                 continue
             if name not in self.tasks and now >= self.due.get(name, 0):
-                task = asyncio.create_task(observe(name, self.cfg))
-                task.identity = self.devices[name][0]
-                self.tasks[name] = task
+                self.tasks[name] = asyncio.create_task(
+                    self._observe(name, self.devices[name][0], now)
+                )
+
+    def _finish_polls(self, now, once):
+        for name, task in list(self.tasks.items()):
+            if not task.done():
+                continue
+            del self.tasks[name]
+            if task.cancelled():
+                continue
+            result = task.result()
+            if result is None:
+                continue
+            current = linux.inspect_device(name)
+            if not current or current[0] != self.devices[name][0]:
+                self._forget(name)
+                del self.devices[name]
+                if not once:
+                    self.next_scan = now
+                continue
+            self._accept(name, result, now)
+
+    def _accept(self, name, result, now):
+        old = self.health.get(name)
+
+        # On older kernels SMART may be the only source of a serial.
+        if old:
+            before, after = old.get("info", {}), result.get("info", {})
+            if any(
+                before.get(k) and after.get(k) and before[k] != after[k]
+                for k in ("serial", "wwn")
+            ):
+                self.previous.pop(name, None)
+                self.io.pop(name, None)
+                self.next_scan = now
+                old = None
+        if old and old["status"] != "UNAVAILABLE" and result.get("error"):
+            # Never suppress a new critical signal with a cached reading.
+            if (
+                result["status"] == "UNAVAILABLE"
+                or (result["status"] == "UNKNOWN" and old["status"] != "UNKNOWN")
+                or (result["status"] == "WARNING" and old["status"] == "CRITICAL")
+            ):
+                result = dict(old, freshness="STALE", error=result["error"])
+        self.health[name] = result
 
     def rows(self):
         rows = []
@@ -177,10 +197,13 @@ class Monitor:
             if key != self.history_key:
                 self.stop.set()
             return None
+        # A scan longer than the refresh period must still get displayed.
+        if self.next_history is None:
+            self.next_history = now + HISTORY_INTERVAL
         if key != self.history_key or now >= self.next_history or self.stop.is_set():
             self.history_key = key
             self.stop = Event()
-            self.next_history = now + 60
+            self.next_history = None
             self.history_task = asyncio.create_task(
                 asyncio.to_thread(
                     summarize, self.cfg.history, *key, datetime.now(), self.stop
