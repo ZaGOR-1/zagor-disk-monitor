@@ -2,10 +2,14 @@
 
 Notable changes to ZAGOR Disk Monitor are documented here.
 
-## 1.2.0 — Unreleased
+## [1.2.0] - 2026-12-26
+
+### Extended Storage Telemetry Update
 
 - Show optional ATA Device Statistics in SMART Health and JSON, including lifetime host I/O, command counts and estimated SSD endurance.
 - Keep vendor attributes and kernel counters separate. Cache standby-guarded log reads independently of SMART health. No CSV or service changes.
+- Reuse explicit ATA/SAT types for optional probes. Skip unsafe or unknown types and retain SMART failure evidence while the observation is cached.
+- The owner verified the upgrade from v1.1.1 on a five-drive Proxmox VE host. See [physical validation and limits](docs/monitor.md#proxmox-ve-validation).
 
 ## [1.1.1] - 2026-12-26
 
@@ -45,6 +49,7 @@ First versioned release of the existing Linux and Proxmox disk monitoring toolki
 
 The existing monitoring utilities and installer are unchanged.
 
+[1.2.0]: https://github.com/ZaGOR-1/zagor-disk-monitor/releases/tag/v1.2.0
 [1.1.1]: https://github.com/ZaGOR-1/zagor-disk-monitor/releases/tag/v1.1.1
 [1.1.0]: https://github.com/ZaGOR-1/zagor-disk-monitor/releases/tag/v1.1.0
 [1.0.0]: https://github.com/ZaGOR-1/zagor-disk-monitor/releases/tag/v1.0.0

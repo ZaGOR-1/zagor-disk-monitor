@@ -1,4 +1,4 @@
-# zagor-monitor 1.2.0 (unreleased)
+# zagor-monitor 1.2.0
 
 [Українська](monitor.uk.md)
 
@@ -55,6 +55,19 @@ The running monitor caches attempts for an hour per device, including unsupporte
 - F3 uses this standard estimate. `smart.ata_vendor_attributes` preserves available name, normalized and raw values for IDs 231, 233, 241 and 242. A normalized 100 need not mean 100% remaining. Transfer units vary by vendor. Existing vendor fields and NVMe `percentage_used` stay separate.
 
 [T13 ACS-3 A.5](https://people.freebsd.org/~imp/asiabsdcon2015/works/d2161r5-ATAATAPI_Command_Set_-_3.pdf#page=421) · [smartmontools 7.5](https://github.com/smartmontools/smartmontools/blob/RELEASE_7_5/smartmontools/ataprint.cpp#L1831-L1940)
+
+## Proxmox VE validation
+
+For the 2026-12-26 release, the owner tested commit `f4df3ce` on a Lenovo ThinkStation D30 running Proxmox VE with kernel 7.0.14-35-pve, Python 3.13.5 and smartctl 7.5. The owner backed up v1.1.1 and upgraded successfully (exit code 0, installed version 1.2.0). The I/O logger stayed active without a restart. The separate hwmon installation remained at 1.5.1.
+
+The owner accepted the interactive interface. The monitor detected five drives and completed a JSON snapshot with zero collection errors. Three drives supplied usable ATA Device Statistics.
+
+- The Toshiba HDWD110 and DT01ACA050 reported lifetime host reads and writes. The existing Toshiba CRC warning remained visible.
+- The HyperX Fury 3D reported 31% endurance used, giving an estimated 69% remaining.
+- The Seagate ST3500413AS lacked log 04h. The monitor showed unavailable statistics without reporting a collection error.
+- Native HGST SAS SMART monitoring continued to work.
+
+The owner did not force a physical disk into standby. No controller-independent guarantee against wakeups is possible. Automated tests covered NVMe. The owner did not test physical NVMe hardware on this server. Firmware determines the accuracy of temperature and endurance estimates. Extended reliability testing remains outstanding.
 
 ## Interpretation and troubleshooting
 
