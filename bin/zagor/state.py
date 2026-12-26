@@ -3,12 +3,13 @@ import time
 from datetime import datetime
 from threading import Event
 
-from . import VERSION, linux, smart
+from . import VERSION, devstat, linux, smart
 from .history import summarize
 from .metrics import FIELDS
 
 SMART_WORKERS = 2
 HISTORY_INTERVAL = 60
+DEVSTAT_INTERVAL = 3600  # ACS general statistics can update hourly.
 
 
 class Monitor:
@@ -20,6 +21,7 @@ class Monitor:
         self.health = {}
         self.tasks = {}
         self.due = {}
+        self.stats_due = {}
         self.errors = {}
         self.last = self.next_io = self.next_scan = 0
         self.history_task = None
@@ -37,7 +39,7 @@ class Monitor:
             self._start_polls(now, once)
 
     def _forget(self, name):
-        for cache in (self.previous, self.io, self.health, self.due):
+        for cache in (self.previous, self.io, self.health, self.due, self.stats_due):
             cache.pop(name, None)
         task = self.tasks.get(name)
         if task is not None:
@@ -82,11 +84,54 @@ class Monitor:
         result = await smart.query(name, self.cfg)
         if self.devices.get(name, (None,))[0] != identity:
             return None
-        # Keep the tick's clock origin and exclude time spent paused after completion.
-        self.due[name] = started + (time.monotonic() - before) + self.cfg.smart_interval
         if result["status"] != "UNAVAILABLE":
             result["collected_at"] = datetime.now().astimezone().isoformat()
+        if result["protocol"] in devstat.PROTOCOLS:
+            refreshed = await self._statistics(name, result, started, before)
+            if self.devices.get(name, (None,))[0] != identity:
+                return None
+            if refreshed:
+                self.stats_due[name] = started + DEVSTAT_INTERVAL
+        # Keep the tick's clock origin and exclude time spent paused after completion.
+        self.due[name] = started + (time.monotonic() - before) + self.cfg.smart_interval
         return result
+
+    async def _statistics(self, name, result, started, before) -> bool:
+        """Attach available statistics. Only a new attempt advances the deadline."""
+        stats = result["ata_device_statistics"]
+        if stats is not None:
+            if stats["source"]:
+                stats["collected_at"] = result["collected_at"]
+            return True
+        if result["error"] or result["exit_code"] & smart.OPEN_FAILURE:
+            return False
+        old = self.health.get(name, {})
+        cached = old.get("ata_device_statistics")
+        if (
+            cached
+            and started < self.stats_due.get(name, 0)
+            and old.get("info") == result.get("info")
+        ):
+            result["ata_device_statistics"] = dict(cached)
+            if cached["source"]:
+                result["ata_device_statistics"]["freshness"] = "CACHED"
+            return False
+        if (result["smartctl_version"] or [])[:2] < [7, 3]:
+            result["ata_device_statistics"] = devstat.unavailable(
+                "requires standby guard from smartctl 7.3+"
+            )
+            return False
+        current = linux.inspect_device(name)
+        if not current or current[0] != self.devices[name][0]:
+            return False
+        remaining = self.cfg.timeout - (time.monotonic() - before)
+        if remaining <= 0:
+            return False
+        stats = await smart.query_devstat(name, result, remaining)
+        if stats["source"]:
+            stats["collected_at"] = datetime.now().astimezone().isoformat()
+        result["ata_device_statistics"] = stats
+        return True
 
     def _start_polls(self, now, once):
         for name in sorted(self.devices, key=lambda n: self.due.get(n, 0)):
@@ -148,6 +193,9 @@ class Monitor:
             health = (
                 self.health.get(name) or dict(smart.unavailable(None), status="UNKNOWN")
             ).copy()
+            stats = health.get("ata_device_statistics")
+            if stats and stats["source"] and health["freshness"] == "STALE":
+                health["ata_device_statistics"] = dict(stats, freshness="STALE")
             extra = health.pop("info", {})
             details = {k: extra.get(k, v) if v is None else v for k, v in info.items()}
             if extra.get("transport") and (

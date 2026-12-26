@@ -2,6 +2,11 @@
 
 Notable changes to ZAGOR Disk Monitor are documented here.
 
+## 1.2.0 — Unreleased
+
+- Show optional ATA Device Statistics in SMART Health and JSON, including lifetime host I/O, command counts and estimated SSD endurance.
+- Keep vendor attributes and kernel counters separate. Cache standby-guarded log reads independently of SMART health. No CSV or service changes.
+
 ## [1.1.1] - 2026-12-26
 
 - Skip invalid UTF-8 history lines individually and keep new logger samples on one physical line when model names contain control characters.

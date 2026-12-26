@@ -1,4 +1,4 @@
-# zagor-monitor 1.1.1
+# zagor-monitor 1.2.0 (ще не випущено)
 
 [English](monitor.md)
 
@@ -37,6 +37,20 @@ zagor-monitor --json
 - `info` містить path, model, manufacturer, serial, wwn, firmware, type, transport, rotational (логічне значення), capacity_bytes, logical_sector_bytes та physical_sector_bytes.
 - `io` використовує [назви й одиниці CSV](../README.uk.md#поля-csv), включно із sample_s та кількістю байтів за інтервал. total_read_bytes і total_write_bytes — накопичувальні лічильники ядра від ініціалізації.
 - `smart` містить status, passed (логічний результат пристрою), protocol, collected_at (ISO), error, exit_code (бітова маска), temperature_c, power_on_hours, power_cycles та self_test (останній результат). Лічильники ATA включають reallocated_sectors, pending_sectors, offline_uncorrectable, reported_uncorrectable, crc_errors і wear_leveling_count. media_wearout_indicator нормалізує виробник, lifetime_remaining_pct вимірюється у відсотках. NVMe передає percentage_used, available_spare і available_spare_threshold у відсотках, лічильник media_errors і бітову маску critical_warning. SAS передає grown_defects та лічильники total_errors_corrected і total_uncorrected_errors з префіксами read_, write_ або verify_.
+
+## ATA Device Statistics
+
+На екрані F3 обсяги читання й запису хостом за весь час надходять із журналу 04h накопичувача. Прошивка може оновлювати оцінки із затримкою. Лічильники Linux починаються з ініціалізації пристрою, а історія охоплює лише записані в CSV інтервали. Вони не замінюють відсутніх даних. F3 використовує десяткові TB (10¹² байтів), які відрізняються від TiB (2⁴⁰ байтів).
+
+Спочатку монітор виконує звичну команду `smartctl -a -j` з налаштованою політикою очікування. Якщо статистика вже є у відповіді, її використовують одразу. Інакше після успішної відповіді ATA або ATA+SCSI з `smart.smartctl_version` 7.3+ монітор може виконати `smartctl -j -i -n standby,2,2 -l devstat DEVICE` у межах того самого завдання й тайм-ауту. Додаткова команда зупиняється в режимі очікування або за відсутності підтримки перевірки живлення. Виявлення пристрою чи робота моста все одно можуть розбудити диск. SAT через SAS або USB потребує наскрізного передавання команд. Власна телеметрія SCSI/SAS і NVMe зберігається. Окремий запит дає змогу розрізняти помилки журналу й SMART.
+
+Монітор кешує спроби для кожного пристрою на годину, навіть якщо журнал не підтримується. Кожен новий процес `--json` починає з порожнім кешем. Якщо даних або запиту немає, `smart.ata_device_statistics` може бути null. Поля `source`, `collected_at` (ISO), `freshness` (FRESH, CACHED, STALE після невдалого оновлення SMART або UNAVAILABLE), `exit_code` та `error` окремо описують журнал. Відсутні показники мають значення null (N/A на F3). Нуль є виміряним значенням.
+
+- Сторінка 01h зі зміщеннями від 08h до 30h з кроком вісім містить `lifetime_power_on_resets`, `power_on_hours`, `logical_sectors_written`, `write_commands`, `logical_sectors_read` та `read_commands`. Враховуються лише підтримувані й дійсні записи. Для `lifetime_host_bytes_read` і `lifetime_host_bytes_written` кількість секторів множиться на `logical_sector_bytes` із тієї ж відповіді ATA IDENTIFY (степінь двійки, 512–65536 байтів). Фізичний сектор та одиниці diskstats не замінюють відсутнього розміру.
+- Сторінка 07h зі зміщенням 08h дає `endurance_used_pct`. При 255 поле `endurance_saturated` дорівнює true (щонайменше 255%). Залишок `endurance_remaining_pct` дорівнює max(0, 100 − використаний відсоток). Досягнення 100% не доводить несправності й не прогнозує час відмови. Пороги стану й температура пристрою без змін. Точність датчика залежить від обладнання.
+- F3 показує стандартну оцінку. `smart.ata_vendor_attributes` зберігає доступні назви, нормалізовані й сирі значення для ID 231, 233, 241 і 242. Нормалізоване значення 100 не обов’язково означає 100% залишку ресурсу. Одиниці передавання залежать від виробника. Наявні поля виробника й NVMe `percentage_used` залишаються окремими.
+
+[T13 ACS-3 A.5](https://people.freebsd.org/~imp/asiabsdcon2015/works/d2161r5-ATAATAPI_Command_Set_-_3.pdf#page=421) · [smartmontools 7.5](https://github.com/smartmontools/smartmontools/blob/RELEASE_7_5/smartmontools/ataprint.cpp#L1831-L1940)
 
 ## Тлумачення й усунення проблем
 
