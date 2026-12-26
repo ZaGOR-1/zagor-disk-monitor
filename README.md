@@ -24,7 +24,9 @@ Real output from a Lenovo ThinkStation D30 running Proxmox VE.
 | `disk-io-logger` | Daily CSV history from kernel counters | 10 s |
 | `disk-io-logger.service` | Background collection with systemd | On boot when enabled |
 
-## Unified monitor v1.1.1
+## Unified monitor v1.2.0
+
+F3 and JSON now show optional [ATA lifetime host I/O and SSD endurance estimates](docs/monitor.md#ata-device-statistics). The logger continues to record Linux I/O only. See [Proxmox VE validation and limitations](docs/monitor.md#proxmox-ve-validation).
 
 Requires Python 3.10+. After installation run `sudo zagor-monitor`. Without root, kernel metrics remain available when SMART access is denied. Use Tab to switch views, arrows to select a disk, Enter for details, ? for help and q to quit. Use `zagor-monitor --json` for a snapshot.
 

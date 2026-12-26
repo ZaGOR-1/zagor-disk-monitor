@@ -2,6 +2,7 @@ import asyncio
 import json
 import math
 
+from . import devstat
 from .metrics import DEVICE
 
 # smartctl exit status is a bit mask. Bits 3 and 4 carry failure
@@ -35,6 +36,10 @@ NVME = (
 )
 FIELDS = (
     "protocol",
+    "ata_device_statistics",
+    "ata_vendor_attributes",
+    "smartctl_version",
+    "smartctl_device_type",
     "temperature_c",
     "passed",
     "exit_code",
@@ -155,6 +160,15 @@ def ata_fields(d, s):
     for entry in table(d.get("ata_smart_attributes")):
         attr = section(entry)
         name = attr.get("name")
+        number = attr.get("id")
+        if type(number) is int and number in (231, 233, 241, 242):
+            if s["ata_vendor_attributes"] is None:
+                s["ata_vendor_attributes"] = {}
+            s["ata_vendor_attributes"][str(number)] = dict(
+                name=name if isinstance(name, str) else None,
+                normalized=num(attr.get("value")),
+                raw=num(section(attr.get("raw")).get("value")),
+            )
         key = ATA.get(name) if isinstance(name, str) else None
         if key:
             value = (
@@ -198,7 +212,9 @@ def parse(d, code):
     nv = section(d.get("nvme_smart_health_information_log"))
     passed = section(d.get("smart_status")).get("passed")
     temp = num(section(d.get("temperature")).get("current"))
-    protocol = section(d.get("device")).get("protocol")
+    device = section(d.get("device"))
+    protocol = device.get("protocol")
+    device_type = device.get("type")
     if protocol is not None and not isinstance(protocol, str):
         protocol = None
     if (
@@ -210,6 +226,7 @@ def parse(d, code):
     s = dict(
         dict.fromkeys(FIELDS),
         protocol=protocol,
+        smartctl_device_type=device_type if isinstance(device_type, str) else None,
         freshness="FRESH",
         advisories=[],
         temperature_c=temp if temp is not None else num(nv.get("temperature")),
@@ -222,6 +239,13 @@ def parse(d, code):
         self_test=None,
         error="partial SMART command failure" if code & 4 else None,
     )
+    version = section(d.get("smartctl")).get("version")
+    if (
+        isinstance(version, list)
+        and len(version) >= 2
+        and all(type(n) is int and n >= 0 for n in version)
+    ):
+        s["smartctl_version"] = version
     test = {}
     test_protocol = "ATA"
     if nv or protocol == "NVMe":
@@ -231,11 +255,15 @@ def parse(d, code):
         tests = table(d.get("nvme_self_test_log"))
         if tests:
             test = section(tests[0]).get("self_test_result")
-    elif protocol in ("SCSI", "SAS") or any(k.startswith("scsi_") for k in d):
+    elif protocol in ("SCSI", "SAS") or (
+        protocol not in devstat.PROTOCOLS and any(k.startswith("scsi_") for k in d)
+    ):
         test_protocol = "SCSI"
         test = scsi_fields(d, s)
     else:
         test = ata_fields(d, s)
+        if protocol in devstat.PROTOCOLS and "ata_device_statistics" in d:
+            s["ata_device_statistics"] = devstat.parse(d, code)
     if isinstance(test, str):
         test = {"string": test}
     elif isinstance(test, int):
@@ -288,6 +316,32 @@ def device_info(d, protocol):
     return {k: v for k, v in info.items() if isinstance(v, str) and v}
 
 
+async def _run(name, args, timeout):
+    """Both reads use the same cancellation, timeout and JSON boundaries."""
+    if not DEVICE.fullmatch(name):
+        raise ValueError("invalid device")
+    proc = await asyncio.create_subprocess_exec(
+        *args,
+        "/dev/" + name,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.DEVNULL,
+    )
+    try:
+        out, _ = await asyncio.wait_for(proc.communicate(), timeout)
+    finally:
+        if proc.returncode is None:
+            try:
+                proc.kill()
+            except ProcessLookupError:
+                pass
+            await proc.communicate()
+    try:
+        data = json.loads(out)
+    except (ValueError, RecursionError):
+        data = None
+    return proc.returncode, data if isinstance(data, dict) else None
+
+
 async def query(name, cfg):
     if not DEVICE.fullmatch(name):
         return unavailable("invalid device")
@@ -295,33 +349,14 @@ async def query(name, cfg):
     if cfg.skip_sleeping:
         args.extend(["-n", "standby"])
     try:
-        proc = await asyncio.create_subprocess_exec(
-            *args,
-            "/dev/" + name,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.DEVNULL,
-        )
-        try:
-            out, _ = await asyncio.wait_for(proc.communicate(), cfg.timeout)
-        finally:
-            if proc.returncode is None:
-                try:
-                    proc.kill()
-                except ProcessLookupError:
-                    pass
-                await proc.communicate()
+        code, data = await _run(name, args, cfg.timeout)
     except asyncio.TimeoutError:
         return unavailable("SMART timeout")
     except OSError as e:
         return unavailable(e.strerror or "cannot run smartctl")
 
-    code = proc.returncode
     if code < 0 or (code & OPEN_FAILURE and not code & HEALTH_FAILURE):
         return parse({}, code)
-    try:
-        data = json.loads(out)
-    except (ValueError, RecursionError):
-        data = None
     if isinstance(data, dict):
         return parse(data, code)
     if code & HEALTH_FAILURE:
@@ -329,3 +364,53 @@ async def query(name, cfg):
         result["error"] = "invalid smartctl JSON"
         return result
     return unavailable("invalid smartctl JSON", code)
+
+
+async def query_devstat(name, primary, timeout):
+    # A log failure and a genuine SMART command failure both set bit 2.
+    # Isolate this read. Fail closed if CHECK POWER MODE is unsupported.
+    # Autodetection can spin up a disk before -n takes effect. Never infer
+    # bridge parameters or fall back to automatic detection.
+    device_type = primary.get("smartctl_device_type")
+    if device_type not in ("ata", "sat", "sat,12", "sat,16"):
+        return devstat.unavailable("no safe explicit ATA/SAT device type")
+    args = [
+        "smartctl",
+        "-j",
+        "-i",
+        "-d",
+        device_type,
+        "-n",
+        "standby,2,2",
+        "-l",
+        "devstat",
+    ]
+    try:
+        code, data = await _run(name, args, timeout)
+    except asyncio.TimeoutError:
+        return devstat.unavailable("statistics timeout")
+    except OSError:
+        return devstat.unavailable("statistics command unavailable")
+    if code < 0 or (code & OPEN_FAILURE and not code & HEALTH_FAILURE):
+        return devstat.unavailable("standby, inaccessible or unsupported", code)
+    doc = data or {}
+    protocol = section(doc.get("device")).get("protocol")
+    if protocol is not None and protocol not in devstat.PROTOCOLS:
+        return devstat.unavailable("ATA identity unavailable", code)
+    info = device_info(doc, protocol)
+    old = primary.get("info", {})
+    keys = ("serial", "wwn", "model")
+    if any(old.get(k) and info.get(k) and info[k] != old[k] for k in keys):
+        return devstat.unavailable("ATA identity changed", code)
+    if data is None:
+        result = devstat.unavailable("invalid statistics JSON", code)
+    elif protocol is None or any(old.get(k) and not info.get(k) for k in keys):
+        result = devstat.unavailable("ATA identity unavailable", code)
+    else:
+        result = devstat.parse(data, code)
+        if code & 4:
+            result["error"] = "partial statistics command failure"
+    # Keep evidence with the observation, including when JSON is incomplete.
+    # Rejected replies from another device never reach this point.
+    result["health_failure"] = bool(code & HEALTH_FAILURE)
+    return result

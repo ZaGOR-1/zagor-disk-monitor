@@ -1,4 +1,4 @@
-# zagor-monitor 1.1.1
+# zagor-monitor 1.2.0
 
 [Українська](monitor.uk.md)
 
@@ -37,6 +37,37 @@ Copy [config.ini.example](../config.ini.example) to `/etc/zagor-monitor/config.i
 - `info` includes path, model, manufacturer, serial, wwn, firmware, type, transport, rotational (boolean), capacity_bytes, logical_sector_bytes and physical_sector_bytes.
 - `io` uses [CSV metric names and units](../README.md#csv-fields) including sample_s and interval byte deltas. total_read_bytes and total_write_bytes are cumulative kernel counters since initialization.
 - `smart` includes status, passed (reported boolean), protocol, collected_at (ISO), error, exit_code (bitmask), temperature_c, power_on_hours, power_cycles and self_test (latest result). ATA counts include reallocated_sectors, pending_sectors, offline_uncorrectable, reported_uncorrectable, crc_errors and wear_leveling_count. media_wearout_indicator is vendor-normalized and lifetime_remaining_pct is percent. NVMe reports percentage_used, available_spare and available_spare_threshold in percent, media_errors as a count and critical_warning as a bitmask. SAS reports grown_defects and read_, write_ or verify_ followed by total_errors_corrected or total_uncorrected_errors (counts).
+
+## ATA Device Statistics
+
+On F3, lifetime host reads and writes come from the drive's log 04h. These firmware estimates may update slowly. Linux totals reset on device initialization and History covers only sampled CSV intervals. Neither supplies missing lifetime values. F3 uses decimal TB (10¹² bytes), distinct from TiB (2⁴⁰ bytes).
+
+The monitor first runs the usual `smartctl -a -j` with the configured standby policy. It accepts inline statistics. Otherwise, after a successful ATA or ATA+SCSI response with `smart.smartctl_version` 7.3+, it can run `smartctl -j -i -d TYPE -n standby,2,2 -l devstat DEVICE` within the same worker and timeout budget. The optional command stops on standby or unsupported power checks. Device detection and bridge behavior can still wake disks. SAT over SAS or USB needs passthrough. Native SCSI/SAS and NVMe retain their own telemetry. Separate reads isolate optional log errors from SMART command errors.
+
+The optional command reuses the primary response's `device.type` (JSON field `smart.smartctl_device_type`) exactly. Only `ata`, `sat`, `sat,12` and `sat,16` are accepted. Missing, automatic, invalid or controller-specific types leave optional statistics unavailable. There is no retry with autodetection or guessed bridge parameters. Explicit typing avoids a second autodetection before the standby check. The primary polling policy is unchanged. Hardware, firmware and bridges can still wake a disk. See [smartctl power checks](https://manpages.debian.org/trixie/smartmontools/smartctl.8.en.html).
+
+If an optional response carries SMART failure bits 3 or 4, `smart.ata_device_statistics.health_failure` records the evidence. The assessment stays CRITICAL while that observation is reused, with a cached advisory. The primary `passed` and `exit_code` remain independent. A new optional observation replaces the previous evidence. A change of device identity or detected type prevents cache reuse.
+
+The running monitor caches attempts for an hour per device, including unsupported logs. Each new `--json` process starts with an empty cache. `smart.ata_device_statistics` is null when absent or unqueried. Its `source`, `collected_at` (ISO), `freshness` (FRESH, CACHED, STALE after a failed SMART refresh, or UNAVAILABLE), `exit_code` and `error` describe the log independently. Missing metrics are null (N/A on F3). Zero is a measurement.
+
+- Page 01h offsets 08h through 30h in steps of eight give `lifetime_power_on_resets`, `power_on_hours`, `logical_sectors_written`, `write_commands`, `logical_sectors_read` and `read_commands`. Only supported, valid entries count. `lifetime_host_bytes_read` and `lifetime_host_bytes_written` multiply sector counts by `logical_sector_bytes` from the same ATA IDENTIFY response (power of two, 512–65536 bytes). Physical sector size and diskstats units never substitute for missing geometry.
+- Page 07h offset 08h supplies `endurance_used_pct`. At 255, `endurance_saturated` is true (at least 255%). `endurance_remaining_pct` is max(0, 100 − used). Reaching 100% does not establish failure or predict time to failure. Health thresholds and the reported temperature stay unchanged. Sensor accuracy depends on hardware.
+- F3 uses this standard estimate. `smart.ata_vendor_attributes` preserves available name, normalized and raw values for IDs 231, 233, 241 and 242. A normalized 100 need not mean 100% remaining. Transfer units vary by vendor. Existing vendor fields and NVMe `percentage_used` stay separate.
+
+[T13 ACS-3 A.5](https://people.freebsd.org/~imp/asiabsdcon2015/works/d2161r5-ATAATAPI_Command_Set_-_3.pdf#page=421) · [smartmontools 7.5](https://github.com/smartmontools/smartmontools/blob/RELEASE_7_5/smartmontools/ataprint.cpp#L1831-L1940)
+
+## Proxmox VE validation
+
+For the 2026-12-26 release, the owner tested commit `f4df3ce` on a Lenovo ThinkStation D30 running Proxmox VE with kernel 7.0.14-35-pve, Python 3.13.5 and smartctl 7.5. The owner backed up v1.1.1 and upgraded successfully (exit code 0, installed version 1.2.0). The I/O logger stayed active without a restart. The separate hwmon installation remained at 1.5.1.
+
+The owner accepted the interactive interface. The monitor detected five drives and completed a JSON snapshot with zero collection errors. Three drives supplied usable ATA Device Statistics.
+
+- The Toshiba HDWD110 and DT01ACA050 reported lifetime host reads and writes. The existing Toshiba CRC warning remained visible.
+- The HyperX Fury 3D reported 31% endurance used, giving an estimated 69% remaining.
+- The Seagate ST3500413AS lacked log 04h. The monitor showed unavailable statistics without reporting a collection error.
+- Native HGST SAS SMART monitoring continued to work.
+
+The owner did not force a physical disk into standby. No controller-independent guarantee against wakeups is possible. Automated tests covered NVMe. The owner did not test physical NVMe hardware on this server. Firmware determines the accuracy of temperature and endurance estimates. Extended reliability testing remains outstanding.
 
 ## Interpretation and troubleshooting
 

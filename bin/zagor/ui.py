@@ -3,7 +3,7 @@ import socket
 import time
 from datetime import datetime
 
-from . import VERSION
+from . import VERSION, devstat
 from .history import PERIODS
 
 VIEWS = (
@@ -177,6 +177,40 @@ def health_label(s):
     return s["status"] + (" STALE" if s.get("freshness") == "STALE" else "")
 
 
+def host_volume(value):
+    if value is None:
+        return "N/A"
+    for power, unit in ((4, "TB"), (3, "GB"), (2, "MB"), (1, "kB")):
+        if value >= 1000**power:
+            return f"{value / 1000**power:.3f} {unit}"
+    return f"{value} B"
+
+
+def ata_details(s):
+    stats = s.get("ata_device_statistics") or {}
+    source = stats.get("source")
+    yield f"{'Data Source':<32} {source or 'N/A'}", CYAN
+    if source:
+        yield f"{stats['freshness']}  {stats.get('collected_at') or '-'}", GRAY
+    if stats.get("error"):
+        yield "ATA log: " + stats["error"], GRAY
+    used = stats.get("endurance_used_pct")
+    remaining = stats.get("endurance_remaining_pct")
+    for label, value in (
+        (
+            "Endurance Used",
+            "N/A" if used is None else ">=255%" if used == 255 else f"{used}%",
+        ),
+        (
+            "Estimated Endurance Remaining",
+            "N/A" if remaining is None else f"{remaining}%",
+        ),
+        ("Lifetime Host Reads", host_volume(stats.get("lifetime_host_bytes_read"))),
+        ("Lifetime Host Writes", host_volume(stats.get("lifetime_host_bytes_written"))),
+    ):
+        yield f"{label:<32} {value}", GRAY if value == "N/A" else 0
+
+
 def details(row, view, history, period, ascii_only):
     s, i, io = row["smart"], row["info"], row["io"]
     yield (
@@ -235,14 +269,31 @@ def details(row, view, history, period, ascii_only):
             yield "Observed " + s["collected_at"], GRAY
         for reason in s.get("advisories", []):
             yield "! " + reason, YELLOW
+        if s.get("protocol") in devstat.PROTOCOLS:
+            yield from ata_details(s)
         data = {
             k: v
             for k, v in s.items()
-            if k not in ("error", "status", "advisories", "collected_at", "freshness")
+            if k
+            not in (
+                "error",
+                "status",
+                "advisories",
+                "collected_at",
+                "freshness",
+                "ata_device_statistics",
+                "ata_vendor_attributes",
+                "smartctl_version",
+                "smartctl_device_type",
+            )
             and (v is not None or k in ("passed", "temperature_c", "self_test"))
         }
     for k, v in data.items():
         label = "SMART reported passed" if k == "passed" else k.replace("_", " ")
+        if k == "media_wearout_indicator":
+            label = "Vendor wear indicator (norm.)"
+        elif k == "lifetime_remaining_pct":
+            label = "Vendor lifetime remaining %"
         yield f"{label:<32} {fmt(v)}", GRAY if v is None else 0
 
 
