@@ -92,6 +92,11 @@ class Monitor:
                 return None
             if refreshed:
                 self.stats_due[name] = started + DEVSTAT_INTERVAL
+            stats = result["ata_device_statistics"]
+            if stats and stats.get("health_failure"):
+                result["status"] = "CRITICAL"
+                label = "SMART failure bits in ATA statistics response"
+                result["advisories"].append(label if refreshed else label + " (cached)")
         # Keep the tick's clock origin and exclude time spent paused after completion.
         self.due[name] = started + (time.monotonic() - before) + self.cfg.smart_interval
         return result
@@ -111,6 +116,7 @@ class Monitor:
             cached
             and started < self.stats_due.get(name, 0)
             and old.get("info") == result.get("info")
+            and old.get("smartctl_device_type") == result.get("smartctl_device_type")
         ):
             result["ata_device_statistics"] = dict(cached)
             if cached["source"]:
@@ -128,7 +134,7 @@ class Monitor:
         if remaining <= 0:
             return False
         stats = await smart.query_devstat(name, result, remaining)
-        if stats["source"]:
+        if stats["source"] or stats.get("health_failure"):
             stats["collected_at"] = datetime.now().astimezone().isoformat()
         result["ata_device_statistics"] = stats
         return True

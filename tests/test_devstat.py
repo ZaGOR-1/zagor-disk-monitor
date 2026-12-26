@@ -277,7 +277,7 @@ class PollTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(first.args[1], ["smartctl", "-a", "-j", "-n", "standby"])
         self.assertEqual(
             extra.args[1],
-            ["smartctl", "-j", "-i", "-n", "standby,2,2", "-l", "devstat"],
+            ["smartctl", "-j", "-i", "-d", "sat", "-n", "standby,2,2", "-l", "devstat"],
         )
         self.assertLessEqual(extra.args[2], self.cfg.timeout)
         cached = (await self.poll(60))["ata_device_statistics"]
@@ -322,7 +322,6 @@ class PollTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_optional_errors_isolated(self):
         self.cfg.skip_sleeping = False
-        self.health["device"]["type"] = "usbjmicron"
         for reply in (
             (0, {"device": {"protocol": "ATA"}}),
             (2, None),
@@ -430,3 +429,162 @@ class PollTests(unittest.IsolatedAsyncioTestCase):
         child.kill.assert_called_once()
         self.assertEqual(child.communicate.await_count, 2)
         self.assertTrue(self.m.tasks["sda"].cancelled())
+
+    async def test_native_hyperx_devstat_75(self):
+        native = fixture("ata-hyperx-devstat-75")
+        for key in ("serial_number", "wwn"):
+            self.health[key] = native[key]
+        self.run_command.side_effect = [
+            (0, self.health),
+            (native["smartctl"]["exit_status"], native),
+        ]
+        health = await self.poll()
+        self.assertEqual(health["smartctl_device_type"], "sat")
+        self.assertEqual(health["status"], "PASSED")
+        stats = health["ata_device_statistics"]
+        for key, expected in {
+            "lifetime_power_on_resets": 2249,
+            "power_on_hours": 10514,
+            "logical_sectors_written": 3110067454,
+            "write_commands": 50390,
+            "logical_sectors_read": 3750890787,
+            "read_commands": 57122,
+            "logical_sector_bytes": 512,
+            "lifetime_host_bytes_read": 1920456082944,
+            "lifetime_host_bytes_written": 1592354536448,
+            "endurance_used_pct": 31,
+            "endurance_remaining_pct": 69,
+        }.items():
+            self.assertEqual(stats[key], expected, key)
+
+    async def test_reuse_explicit_type_without_guessing(self):
+        self.cfg.skip_sleeping = False
+        for i, kind in enumerate(("ata", "sat", "sat,12", "sat,16")):
+            with self.subTest(kind=kind):
+                self.health["device"]["type"] = kind
+                self.run_command.side_effect = [(0, self.health), (0, self.extra)]
+                health = await self.poll(1 + i * 60)
+                self.assertEqual(health["smartctl_device_type"], kind)
+                main, optional = self.run_command.await_args_list[-2:]
+                self.assertEqual(main.args[1], ["smartctl", "-a", "-j"])
+                self.assertEqual(
+                    optional.args[1],
+                    [
+                        "smartctl",
+                        "-j",
+                        "-i",
+                        "-d",
+                        kind,
+                        "-n",
+                        "standby,2,2",
+                        "-l",
+                        "devstat",
+                    ],
+                )
+
+    async def test_missing_invalid_and_bridge_types_skip_probe(self):
+        self.run_command.side_effect = [(0, self.health), (0, self.extra)]
+        await self.poll()
+        self.run_command.side_effect = None
+        self.run_command.return_value = (0, self.health)
+        for i, kind in enumerate(
+            (
+                None,
+                "",
+                [],
+                {},
+                1,
+                "auto",
+                "ata ",
+                "sat,auto",
+                "sat,32",
+                "sat+megaraid,1",
+                "usbjmicron",
+                "usbsunplus",
+                "scsi",
+                "sat\n",
+            )
+        ):
+            with self.subTest(kind=kind):
+                if kind is None:
+                    self.health["device"].pop("type")
+                else:
+                    self.health["device"]["type"] = kind
+                self.run_command.reset_mock()
+                health = await self.poll(60 + i * 60)
+                self.run_command.assert_awaited_once()
+                self.assertEqual(health["status"], "PASSED")
+                self.assertIsNone(health["error"])
+                stats = health["ata_device_statistics"]
+                self.assertEqual(stats["freshness"], "UNAVAILABLE")
+                self.assertIn("device type", stats["error"])
+                self.assertIsNone(stats["exit_code"])
+                self.assertIsNone(stats["endurance_used_pct"])
+
+    async def test_optional_standby_has_no_retry_or_fallback(self):
+        standby = {
+            "device": {"type": "sat", "protocol": "ATA"},
+            "power_mode": "STANDBY",
+        }
+        self.run_command.side_effect = [
+            (0, self.health),
+            (2, standby),
+            (0, self.health),
+        ]
+        for t in (1, 60):
+            health = await self.poll(t)
+            self.assertEqual(health["status"], "PASSED")
+            stats = health["ata_device_statistics"]
+            self.assertEqual(stats["exit_code"], 2)
+            self.assertEqual(stats["freshness"], "UNAVAILABLE")
+            self.assertIn("standby", stats["error"])
+        self.assertEqual(self.run_command.await_count, 3)
+
+    async def test_cached_optional_failure_survives_until_refresh(self):
+        for code, doc in ((8, self.extra), (16, None), (12, self.extra)):
+            with self.subTest(code=code):
+                self.run_command.reset_mock()
+                self.m = Monitor(self.cfg)
+                self.run_command.side_effect = [
+                    (0, self.health),
+                    (code, doc),
+                    (0, self.health),
+                    (0, self.health),
+                    (0, self.extra),
+                ]
+                first = await self.poll()
+                cached = await self.poll(60)
+                for health in (first, cached):
+                    self.assertEqual(health["status"], "CRITICAL")
+                    self.assertIs(health["passed"], True)
+                    self.assertEqual(health["exit_code"], 0)
+                    stats = health["ata_device_statistics"]
+                    self.assertEqual(stats["exit_code"], code)
+                    self.assertIs(stats["health_failure"], True)
+                    self.assertIsNotNone(stats["collected_at"])
+                self.assertIn("cached", cached["advisories"][-1])
+                self.assertEqual(self.run_command.await_count, 3)
+                fresh = await self.poll(DEVSTAT_INTERVAL + 2)
+                self.assertEqual(fresh["status"], "PASSED")
+                self.assertFalse(fresh["advisories"])
+                await self.m.close()
+
+    async def test_rejected_evidence_cannot_poison_cache(self):
+        for code, doc in (
+            (8, dict(self.extra, model_name="Other")),
+            (-9, None),
+            (16, {"device": {"protocol": "SCSI"}}),
+        ):
+            with self.subTest(code=code):
+                self.run_command.reset_mock()
+                self.m = Monitor(self.cfg)
+                self.run_command.side_effect = [
+                    (0, self.health),
+                    (code, doc),
+                    (0, self.health),
+                ]
+                for t in (1, 60):
+                    health = await self.poll(t)
+                    self.assertEqual(health["status"], "PASSED")
+                    self.assertFalse(health["advisories"])
+                await self.m.close()

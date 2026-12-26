@@ -39,6 +39,7 @@ FIELDS = (
     "ata_device_statistics",
     "ata_vendor_attributes",
     "smartctl_version",
+    "smartctl_device_type",
     "temperature_c",
     "passed",
     "exit_code",
@@ -211,7 +212,9 @@ def parse(d, code):
     nv = section(d.get("nvme_smart_health_information_log"))
     passed = section(d.get("smart_status")).get("passed")
     temp = num(section(d.get("temperature")).get("current"))
-    protocol = section(d.get("device")).get("protocol")
+    device = section(d.get("device"))
+    protocol = device.get("protocol")
+    device_type = device.get("type")
     if protocol is not None and not isinstance(protocol, str):
         protocol = None
     if (
@@ -223,6 +226,7 @@ def parse(d, code):
     s = dict(
         dict.fromkeys(FIELDS),
         protocol=protocol,
+        smartctl_device_type=device_type if isinstance(device_type, str) else None,
         freshness="FRESH",
         advisories=[],
         temperature_c=temp if temp is not None else num(nv.get("temperature")),
@@ -365,7 +369,22 @@ async def query(name, cfg):
 async def query_devstat(name, primary, timeout):
     # A log failure and a genuine SMART command failure both set bit 2.
     # Isolate this read. Fail closed if CHECK POWER MODE is unsupported.
-    args = ["smartctl", "-j", "-i", "-n", "standby,2,2", "-l", "devstat"]
+    # Autodetection can spin up a disk before -n takes effect. Never infer
+    # bridge parameters or fall back to automatic detection.
+    device_type = primary.get("smartctl_device_type")
+    if device_type not in ("ata", "sat", "sat,12", "sat,16"):
+        return devstat.unavailable("no safe explicit ATA/SAT device type")
+    args = [
+        "smartctl",
+        "-j",
+        "-i",
+        "-d",
+        device_type,
+        "-n",
+        "standby,2,2",
+        "-l",
+        "devstat",
+    ]
     try:
         code, data = await _run(name, args, timeout)
     except asyncio.TimeoutError:
@@ -383,13 +402,15 @@ async def query_devstat(name, primary, timeout):
     keys = ("serial", "wwn", "model")
     if any(old.get(k) and info.get(k) and info[k] != old[k] for k in keys):
         return devstat.unavailable("ATA identity changed", code)
-    if code & HEALTH_FAILURE:
-        primary["status"] = "CRITICAL"
     if data is None:
-        return devstat.unavailable("invalid statistics JSON", code)
-    if protocol is None or any(old.get(k) and not info.get(k) for k in keys):
-        return devstat.unavailable("ATA identity unavailable", code)
-    result = devstat.parse(data, code)
-    if code & 4:
-        result["error"] = "partial statistics command failure"
+        result = devstat.unavailable("invalid statistics JSON", code)
+    elif protocol is None or any(old.get(k) and not info.get(k) for k in keys):
+        result = devstat.unavailable("ATA identity unavailable", code)
+    else:
+        result = devstat.parse(data, code)
+        if code & 4:
+            result["error"] = "partial statistics command failure"
+    # Keep evidence with the observation, including when JSON is incomplete.
+    # Rejected replies from another device never reach this point.
+    result["health_failure"] = bool(code & HEALTH_FAILURE)
     return result

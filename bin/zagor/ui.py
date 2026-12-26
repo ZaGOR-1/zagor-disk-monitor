@@ -284,6 +284,7 @@ def details(row, view, history, period, ascii_only):
                 "ata_device_statistics",
                 "ata_vendor_attributes",
                 "smartctl_version",
+                "smartctl_device_type",
             )
             and (v is not None or k in ("passed", "temperature_c", "self_test"))
         }
